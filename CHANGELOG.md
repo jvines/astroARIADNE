@@ -7,7 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **ln Z is the mean of four independent dynesty runs per grid.** A single
+  run's quoted error undercounted its run-to-run scatter by 1.1-2.3x on
+  ARIADNE II M dwarfs (nlive 500, dlogz 0.1), moving the model-averaging
+  weights by ~0.5 nat between repeats. The defaults (`setup=['dynesty']`) are
+  now nlive 2000, dlogz 0.01 and `nruns` 4 (new slot 8 of `setup`); ln Z is
+  the mean of the runs, its error `max(SD/sqrt(4), sqrt(mean(err^2)/4))`, the
+  posterior the merged run. `nruns=1` restores a single run. `Fitter.seed`
+  seeds every run (one stream per grid and run). Same defaults and formula as
+  MOIRAI and astroLACHESIS.
+- **Model-averaged posterior mixes the grids by their weights alone.** The
+  KDE behind `weighted_samples` gave each grid its weight times its chain
+  length; every grid now enters with its model weight.
+
 ### Added
+- **Fit provenance.** Every `<grid>_out.pkl` carries `provenance` (ARIADNE
+  commit and version, dynesty version, nlive, dlogz, bound, sample, walks,
+  nruns, seed, ndim, ncall, niter and the per-run ln Z and errors);
+  `BMA.pkl` and `ariadne_result.nc` carry the shared record and each grid's.
+  A copy that is not a git checkout reads the commit from `ARIADNE_COMMIT`.
 - **Excess-model colours in the plot settings.** `plot_settings.dat` takes
   `irx_comp_color`, `irx_comp_draw_color`, `irx_disk_color`,
   `irx_disk_alt_color`, `irx_provisional_color` and `binary_comp_color`;

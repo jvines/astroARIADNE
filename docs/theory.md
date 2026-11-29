@@ -182,7 +182,12 @@ and accumulates it by repeatedly replacing the lowest-likelihood live point
 with a higher-likelihood draw from the constrained prior. It returns **both**
 the evidence $Z$ (with an uncertainty) and a set of posterior samples as a
 by-product — which is exactly what BMA needs. Sampling stops when the estimated
-remaining evidence falls below the `dlogz` tolerance.
+remaining evidence falls below the `dlogz` tolerance. The error a single run
+quotes assumes perfect sampling from the constrained prior and undercounts the
+run-to-run scatter, so ARIADNE makes four independent runs per grid (nlive 2000,
+dlogz 0.01 by default) and takes their mean as $\ln Z$, with the larger of their
+standard error and their quoted errors combined as its uncertainty; the
+posterior is the merged run.
 
 The evidence is the quantity that penalises unnecessary model complexity (an
 automatic Occam factor): a grid that fits well *without* fine-tuning its

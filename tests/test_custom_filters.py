@@ -13,6 +13,7 @@ import os
 import sys
 
 import numpy as np
+import pytest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
@@ -135,8 +136,9 @@ def test_merged_lookup_keeps_pyphot_bands():
 
 # --------------------------- grid-builder side ------------------------------
 def _builder():
-    import build_model_grids as B
-    return B
+    # notebooks/ is git-ignored: the grid builder exists only in a working
+    # copy that has it, so these tests skip elsewhere (CI, fresh worktrees).
+    return pytest.importorskip('build_model_grids')
 
 
 def test_filter_sets():
