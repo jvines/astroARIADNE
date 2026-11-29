@@ -388,7 +388,7 @@ s = Star('epsEri', 53.2283, -9.4582, g_id=5164707970261890560)
 
 f = Fitter()
 f.star = s
-f.setup = ['dynesty', 500, 0.1, 'multi', 'rwalk', 6, False]
+f.setup = ['dynesty', 2000, 0.01, 'multi', 'rwalk', 6, False, None, 4]
 f.av_law = 'fitzpatrick'
 f.out_folder = 'epsEri'
 f.prior_setup = {'teff': 'default', 'logg': 'default', 'z': 'default',

@@ -529,7 +529,8 @@ There are several configuration parameters we have to setup, the first one is
 the output folder where we want **ARIADNE** to output the fitting files and
 results, next we have to select the fitting engine (`'dynesty'`), number of
 live points to use, evidence tolerance threshold, bounding method, sampling
-method, threads, and whether to use the dynamic nested sampler. After selecting
+method, threads, whether to use the dynamic nested sampler, the rwalk steps and
+the number of independent runs per grid. After selecting
 all of those, we need to select the models we want to use and finally, we feed
 them all to the fitter:
 
@@ -541,14 +542,17 @@ them all to the fitter:
 out_folder = 'your folder here'
 
 engine = 'dynesty'
-nlive = 500
-dlogz = 0.5
+nlive = 2000
+dlogz = 0.01
 bound = 'multi'
 sample = 'rwalk'
 threads = 4
 dynamic = False
+walks = None     # rwalk steps per proposal; None: max(25, 5 * ndim)
+nruns = 4        # independent runs per grid; ln Z is their mean
 
-setup = [engine, nlive, dlogz, bound, sample, threads, dynamic]
+setup = [engine, nlive, dlogz, bound, sample, threads, dynamic, walks, nruns]
+# ['dynesty'] alone gives these defaults with threads = 1.
 
 # This is also ARIADNE's default ensemble, so setting `f.models` is optional —
 # a BMA run uses exactly this list if you don't override it. Comment out any
@@ -653,7 +657,7 @@ what's running:
 ```python
 f = Fitter()
 f.star = s
-f.setup = ['dynesty', 500, 0.1, 'multi', 'rwalk', 4, False]
+f.setup = ['dynesty', 2000, 0.01, 'multi', 'rwalk', 4, False, None, 4]
 f.av_law = 'fitzpatrick'
 f.out_folder = out_folder
 f.prior_setup = {
@@ -887,7 +891,7 @@ radius/distance parametrisation, so it needs a **real parallax-based distance**
 ```python
 f = Fitter()
 f.star = s
-f.setup = ['dynesty', 500, 0.5, 'multi', 'rwalk', 4, False]
+f.setup = ['dynesty', 2000, 0.01, 'multi', 'rwalk', 4, False, None, 4]
 f.bma = False
 f.grid = 'phoenix'                      # single grid, or f.bma=True + f.models
 f.binary = True
@@ -1084,7 +1088,15 @@ Every fit now records a purely diagnostic health summary (it never alters the
 fit) and prints it after the run. Each grid's pickle carries an `out['diagnostics']`
 dict with:
 
-- `logz` / `logzerr` — the grid's log-evidence and its error.
+- `logz` / `logzerr` — the grid's log-evidence and its error. With `nruns`
+  runs per grid (default 4) `logz` is the mean of the runs and `logzerr` the
+  larger of their scatter over sqrt(nruns) and their quoted errors added in
+  quadrature over nruns; `run_logz` lists the runs. A single dynesty run's own
+  error undercounts its run-to-run scatter (by 1.1-2.3x on M-dwarf fits at
+  nlive 500), which moves the model-averaging weights between repeats.
+- `out['provenance']` (each grid's pickle, and `BMA.pkl` / `ariadne_result.nc`
+  for the whole fit) records the ARIADNE commit, the dynesty version and the
+  sampler settings as run, with the per-run ln Z.
 - `eff_samples` — the Kish effective sample size of the importance weights; a
   low value flags an under-sampled, unreliable posterior.
 - `dlogz_final` — the last log-evidence increment, a convergence proxy.
