@@ -9,6 +9,7 @@ import os
 import pickle
 import time
 import warnings
+import zlib
 
 logger = logging.getLogger(__name__)
 import multiprocessing as _mp
@@ -36,10 +37,11 @@ except Exception:                       # isochrones not installed
 from .phot_utils import *
 from .sed_library import *
 from .utils import *
+from .provenance import code_provenance, fit_provenance
 
 try:
     import dynesty
-    from dynesty.utils import resample_equal
+    from dynesty.utils import resample_equal, merge_runs
 
     bma_flag = True
 except ModuleNotFoundError:
@@ -898,6 +900,36 @@ def _cool_abs_g():
     t = _dwarf_colours()
     ok = np.isfinite(t[:, 3])
     return float(np.interp(_COOL_BP_RP, t[ok, 0], t[ok, 3]))
+
+
+# Nested-sampling defaults (MOIRAI 118f3bd, astroLACHESIS 7f68cca). A single
+# dynesty run's logzerr assumes perfect constrained-prior sampling. On ARIADNE II
+# M dwarfs (Gaia DR3 5568864873853123456 and 147546080967742720; nlive 500,
+# dlogz 0.1, one run, four seeds) the run-to-run ln Z scatter was 1.1-2.3 times
+# the quoted error (BT-Settl 0.53 against 0.23), moving the BT-Settl/NewEra
+# model-averaging weights by ~0.5 nat between repeats. Four runs at nlive 2000
+# average that scatter down and quote an error that covers it.
+DEFAULT_NLIVE = 2000
+DEFAULT_DLOGZ = 0.01
+DEFAULT_NRUNS = 4
+
+
+def combine_run_evidences(run_logz, run_logzerr):
+    """ln Z and its error from K independent nested-sampling runs.
+
+    ln Z is the mean of the runs. Its error is the larger of the standard
+    error from their scatter, ``SD / sqrt(K)``, and the quadrature mean of
+    their quoted errors over ``sqrt(K)``, ``sqrt(mean(err**2) / K)``: the
+    scatter catches what a single run's error misses, and the quoted errors
+    floor it when K runs happen to agree by chance. K = 1 returns the run.
+    """
+    z = np.asarray(run_logz, dtype=float)
+    e = np.asarray(run_logzerr, dtype=float)
+    k = z.size
+    if k == 1:
+        return float(z[0]), float(e[0])
+    return float(z.mean()), float(max(z.std(ddof=1) / np.sqrt(k),
+                                      np.sqrt(np.mean(e ** 2) / k)))
 
 
 def default_walks(ndim):
@@ -2276,7 +2308,17 @@ class Fitter:
     setup : list
         Sampler configuration. The first element selects the engine
         (``'dynesty'``); the remaining elements are
-        ``[nlive, dlogz, bound, sample, threads, dynamic, walks]``.
+        ``[nlive, dlogz, bound, sample, threads, dynamic, walks, nruns]``.
+        ``['dynesty']`` alone takes the defaults: nlive 2000, dlogz 0.01,
+        ``'multi'``, ``'rwalk'``, one thread, static sampling, walks from the
+        dimension and four runs. ``nruns`` (slot 8, absent or ``None`` -> 4)
+        independent runs are made per grid: ln Z is their mean and its error
+        the larger of their scatter over sqrt(nruns) and their quoted errors
+        added in quadrature over nruns (:func:`combine_run_evidences`); the
+        posterior is the merged run. ``nruns=1`` restores a single run.
+    seed : int or None
+        Seeds every dynesty run (independent streams per grid and per run).
+        Default ``None``: fresh entropy.
     out_folder : str
         Folder where results and plots are written. Defaults to the star name.
     verbose : bool
@@ -2422,6 +2464,8 @@ class Fitter:
         # Number of MCMC steps per proposal for dynesty's rwalk sampler. None
         # (default) scales it with the dimension of the fit: default_walks().
         self.walks = None
+        # Seed of the dynesty runs (None: fresh entropy). See _run_streams.
+        self.seed = None
         # Number of BMA model grids to fit concurrently, each on a single
         # core. 1 (default) keeps the original sequential behaviour. Set this
         # to len(models) to run every grid at once. CAUTION: this spawns
@@ -2516,12 +2560,13 @@ class Fitter:
             ).__raise__()
         if self._engine == 'dynesty':
             if defaults:
-                self._nlive = 500
-                self._dlogz = 0.5
+                self._nlive = DEFAULT_NLIVE
+                self._dlogz = DEFAULT_DLOGZ
                 self._bound = 'multi'
                 self._sample = 'rwalk'
                 self._threads = 1
                 self._dynamic = False
+                self.nruns = DEFAULT_NRUNS
             else:
                 self._nlive = setup[1]
                 self._dlogz = setup[2]
@@ -2534,6 +2579,13 @@ class Fitter:
                 # scaled with the dimension, see default_walks).
                 if len(setup) > 7:
                     self.walks = setup[7]
+                # Optional 9th element: independent runs per grid (absent or
+                # None -> DEFAULT_NRUNS). See combine_run_evidences.
+                nr = setup[8] if len(setup) > 8 else None
+                self.nruns = DEFAULT_NRUNS if nr is None else int(nr)
+            if self.nruns < 1:
+                InputError(f'nruns must be >= 1, got {self.nruns}'
+                           ).__raise__()
 
     @property
     def norm(self):
@@ -2620,7 +2672,8 @@ class Fitter:
             'setup': (self._engine, self._nlive, self._dlogz,
                       getattr(self, '_bound', None),
                       getattr(self, '_sample', None),
-                      getattr(self, '_dynamic', None)),
+                      getattr(self, '_dynamic', None),
+                      int(getattr(self, 'nruns', 1))),
             'av_law': str(getattr(self, '_av_law', None)),
             'fixed': [float(x) for x in np.ravel(self.fixed)],
             'coordinator': [int(x) for x in np.ravel(self.coordinator)],
@@ -2898,6 +2951,7 @@ class Fitter:
         sub = Fitter()
         sub.star = self.star
         sub.setup = list(self._setup)
+        sub.seed = self.seed
         sub.norm = False
         sub._av_law = self._av_law            # resolved law (bypass setter)
         sub.binary = binary
@@ -4179,66 +4233,55 @@ class Fitter:
             'Bayesian Model Averaging', self.norm)
         pass
 
-    def _bma_dynesty(self, intp, grid):
-        global interpolator
-        interpolator = intp
+    def _run_streams(self, grid=None):
+        """One random generator per run: independent child streams of
+        ``seed`` keyed on the grid name, or fresh entropy when ``seed`` is
+        None."""
+        if self.seed is None:
+            return [np.random.default_rng() for _ in range(self.nruns)]
+        key = zlib.crc32(str(grid if grid is not None else self._grid)
+                         .encode())
+        ss = np.random.SeedSequence(int(self.seed), spawn_key=(key,))
+        return [np.random.default_rng(c) for c in ss.spawn(self.nruns)]
 
-        # Parallel parallelized routine experiment
-        if self.experimental:
-            if self._dynamic:
-                with Pool(self._threads) as executor:
-                    sampler = dynesty.DynamicNestedSampler(
-                        dynesty_loglike_bma, pt_dynesty, self.ndim,
-                        bound=self._bound, sample=self._sample, pool=executor,
-                        queue_size=self._threads, logl_args=([intp]),
-                        walks=self._rwalk_steps()
-                    )
-                    sampler.run_nested(dlogz_init=self._dlogz,
-                                       nlive_batch=self._nlive,
-                                       wt_kwargs={'pfrac': .95})
-            else:
-                with Pool(self._threads) as executor:
-                    sampler = dynesty.NestedSampler(
-                        dynesty_loglike_bma, pt_dynesty, self.ndim,
-                        nlive=self._nlive, bound=self._bound,
-                        sample=self._sample, pool=executor,
-                        queue_size=self._threads, logl_args=([intp]),
-                        walks=self._rwalk_steps()
-                    )
-                    sampler.run_nested(dlogz=self._dlogz)
-
-        elif self._dynamic:
-            sampler = dynesty.DynamicNestedSampler(
-                dynesty_loglike_bma, pt_dynesty, self.ndim,
-                bound=self._bound, sample=self._sample, logl_args=([intp]),
-                walks=self._rwalk_steps()
-            )
-            sampler.run_nested(dlogz_init=self._dlogz,
-                               nlive_init=self._nlive,
-                               wt_kwargs={'pfrac': .95})
+    def _one_nested_run(self, rstate, pool=None):
+        """One dynesty run with the configured sampler; returns its results.
+        ``self.sampler`` keeps the sampler (dumped by fit_bma on failure)."""
+        kw = dict(bound=self._bound, sample=self._sample,
+                  walks=self._rwalk_steps(), rstate=rstate)
+        if pool is not None:
+            kw.update(pool=pool, queue_size=self._threads)
+        if self._dynamic:
+            self.sampler = dynesty.DynamicNestedSampler(
+                dynesty_log_like, pt_dynesty, self.ndim, **kw)
+            self.sampler.run_nested(dlogz_init=self._dlogz,
+                                    nlive_init=self._nlive,
+                                    wt_kwargs={'pfrac': 1})
         else:
-            try:
-                self.sampler = dynesty.NestedSampler(
-                    dynesty_loglike_bma, pt_dynesty, self.ndim,
-                    nlive=self._nlive, bound=self._bound,
-                    sample=self._sample,
-                    logl_args=([intp]), walks=self._rwalk_steps()
-                )
-                self.sampler.run_nested(dlogz=self._dlogz)
-            except Error:
-                dump_out = self.out_folder + '/' + grid + '_DUMP.pkl'
-                pickle.dump(self.sampler.results, open(dump_out, 'wb'))
-                er = DynestyError(dump_out, grid)
-                er.log(self.out + '/output.log')
-                er.__raise__()
+            self.sampler = dynesty.NestedSampler(
+                dynesty_log_like, pt_dynesty, self.ndim,
+                nlive=self._nlive, **kw)
+            self.sampler.run_nested(dlogz=self._dlogz)
+        return self.sampler.results
 
-        results = self.sampler.results
-        out_file = self.out_folder + '/' + grid + '_out.pkl'
-        self.save(out_file, results=results)
-        pass
+    def sampler_settings(self):
+        """The sampler set-up as run, for the fit provenance."""
+        return {'engine': self._engine, 'dynesty_version': dynesty.__version__,
+                'nlive': self._nlive, 'dlogz': self._dlogz,
+                'bound': self._bound, 'sample': self._sample,
+                'walks': (self._rwalk_steps() if self._sample == 'rwalk'
+                          else self.walks),
+                'threads': self._threads, 'dynamic': bool(self._dynamic),
+                'nruns': self.nruns, 'seed': self.seed,
+                'ndim': int(getattr(self, 'ndim', 0) or 0)}
 
     def fit_dynesty(self, out_file=None):
-        """Run dynesty."""
+        """Run dynesty ``nruns`` times and save the combined result.
+
+        ln Z is the mean of the runs with the error of
+        :func:`combine_run_evidences`; the posterior is the merged run
+        (``dynesty.utils.merge_runs``). The per-run ln Z and the sampler
+        settings go into the output's provenance."""
         # Set up some globals
         global mask, flux, flux_er, filts, wave
         mask = star.filter_mask
@@ -4246,50 +4289,32 @@ class Fitter:
         flux_er = star.flux_er[mask]
         filts = star.filter_names[mask]
         wave = star.wave[mask]
-        if self._dynamic:
-            if self._threads > 1:
-                with Pool(self._threads) as executor:
-                    self.sampler = dynesty.DynamicNestedSampler(
-                        dynesty_log_like, pt_dynesty, self.ndim,
-                        bound=self._bound, sample=self._sample,
-                        pool=executor, walks=self._rwalk_steps(),
-                        queue_size=self._threads
-                    )
-                    self.sampler.run_nested(dlogz_init=self._dlogz,
-                                            nlive_init=self._nlive,
-                                            wt_kwargs={'pfrac': 1})
-            else:
-                self.sampler = dynesty.DynamicNestedSampler(
-                    dynesty_log_like, pt_dynesty, self.ndim, walks=self._rwalk_steps(),
-                    bound=self._bound, sample=self._sample
-
-                )
-                self.sampler.run_nested(dlogz_init=self._dlogz,
-                                        nlive_init=self._nlive,
-                                        wt_kwargs={'pfrac': 1})
+        streams = self._run_streams()
+        runs = []
+        if self._threads > 1:
+            with Pool(self._threads) as executor:
+                for rs in streams:
+                    runs.append(self._one_nested_run(rs, pool=executor))
         else:
-            if self._threads > 1:
-                with Pool(self._threads) as executor:
-                    self.sampler = dynesty.NestedSampler(
-                        dynesty_log_like, pt_dynesty, self.ndim,
-                        nlive=self._nlive, bound=self._bound,
-                        sample=self._sample,
-                        pool=executor, walks=self._rwalk_steps(),
-                        queue_size=self._threads,
-                    )
-                    self.sampler.run_nested(dlogz=self._dlogz)
-            else:
-                self.sampler = dynesty.NestedSampler(
-                    dynesty_log_like, pt_dynesty, self.ndim, walks=self._rwalk_steps(),
-                    nlive=self._nlive, bound=self._bound,
-                    sample=self._sample
-                )
-                self.sampler.run_nested(dlogz=self._dlogz)
-        results = self.sampler.results
+            for rs in streams:
+                runs.append(self._one_nested_run(rs))
+        run_logz = [float(r.logz[-1]) for r in runs]
+        run_logzerr = [float(r.logzerr[-1]) for r in runs]
+        logz, logzerr = combine_run_evidences(run_logz, run_logzerr)
+        results = runs[0] if len(runs) == 1 else merge_runs(runs)
+        settings = self.sampler_settings()
+        settings.update(
+            run_logz=run_logz, run_logzerr=run_logzerr,
+            ncall=int(sum(int(np.sum(r.ncall)) for r in runs)),
+            niter=int(sum(int(r.niter) for r in runs)))
+        self._evidence = {'logz': logz, 'logzerr': logzerr,
+                          'provenance': fit_provenance(settings)}
         if out_file is None:
             out_file = f'{self.out_folder}/{self._grid}_out.pkl'
-        self.save(out_file, results=results)
-        pass
+        try:
+            self.save(out_file, results=results)
+        finally:
+            self._evidence = None
 
     def _rwalk_steps(self):
         """rwalk steps per proposal: ``self.walks`` if set, else
@@ -4327,6 +4352,14 @@ class Fitter:
         logdat = '#Parameter\tmedian\tupper\tlower\t3sig_CI\n'
         log_out = self.out_folder + '/' + 'best_fit.dat'
         lnz, lnzer, posterior_samples = self.dynesty_results(results)
+        # Several runs (fit_dynesty): the evidence is their mean with the
+        # combined error, not the merged run's own estimate.
+        ev = getattr(self, '_evidence', None)
+        if ev:
+            lnz, lnzer = ev['logz'], ev['logzerr']
+            out['provenance'] = ev['provenance']
+        else:
+            out['provenance'] = fit_provenance(self.sampler_settings())
 
         mask = self.star.filter_mask
 
@@ -4522,6 +4555,11 @@ class Fitter:
         out['diagnostics'] = self._fit_health(
             results, param_samples=out['posterior_samples'],
             grid_axes=grid_axes, priors=getattr(self, 'priors', None))
+        out['diagnostics']['logz'] = float(lnz)
+        out['diagnostics']['logzerr'] = float(lnzer)
+        _runs = out['provenance'].get('sampler', {}).get('run_logz')
+        if _runs is not None:
+            out['diagnostics']['run_logz'] = list(_runs)
         if self.verbose:
             self._print_fit_health(out['diagnostics'], self.grid)
         else:
@@ -5234,6 +5272,10 @@ class Fitter:
         # Fit health of every grid and the evidence errors.
         self._carry_fit_health(out, avgd)
 
+        # Code commit and every grid's sampler settings and per-run ln Z.
+        out['provenance'] = avgd.get('provenance') or code_provenance()
+        out['ariadne_commit'] = out['provenance'].get('ariadne_commit')
+
         # Create raw samples holder
         out['weighted_samples'] = dict()
         out['weighted_average'] = dict()
@@ -5610,11 +5652,14 @@ class Fitter:
         # Per-model fit-health diagnostics + evidence errors (additive).
         per_model_diag = {}
         evidence_err = {}
+        per_grid_prov = {}
         for o in model_posteriors:
             g = o['model_grid']
             if 'diagnostics' in o:
                 per_model_diag[g] = o['diagnostics']
             evidence_err[g] = o.get('global_lnZerr', float('nan'))
+            if o.get('provenance'):
+                per_grid_prov[g] = o['provenance']
         # Convert evidences to weights/probabilities via a softmax of the
         # log-evidences. Shift by the MAX (not the min) so the largest exponent
         # is 0: softmax is shift-invariant, so the weights are unchanged in the
@@ -5660,9 +5705,13 @@ class Fitter:
             out['weighted_samples'][k] = np.zeros(nsamples)
             out['weighted_average'][k] = np.zeros(nsamples)
             for i, o in enumerate(post_samples):
-                # This is for the weighted sampling.
+                # This is for the weighted sampling. Each grid enters the
+                # mixture with its model weight whatever its chain length:
+                # per-sample weight w_i / n_i (a flat w_i per sample weighted
+                # each grid by w_i * n_i, favouring the longer chain).
                 traces.append(o[k])
-                extended_weights.append(np.ones(len(o[k])) * weights[i])
+                extended_weights.append(np.full(len(o[k]),
+                                                weights[i] / len(o[k])))
                 # This is for the weighted averaging.
                 # The weighted averaging consists of taking the weighted
                 # average of the posterior samples, supersampled to maked them
@@ -5683,6 +5732,7 @@ class Fitter:
             out['evidences'][g] = e
         out['evidences_err'] = evidence_err
         out['per_model_diagnostics'] = per_model_diag
+        out['provenance'] = dict(code_provenance(), per_grid=per_grid_prov)
         # Surface per-grid fit health to the user.
         if per_model_diag:
             print(colored('\t\t*** PER-GRID FIT HEALTH ***', c))
@@ -5788,9 +5838,12 @@ class Fitter:
         lnzerr = diag.get('logzerr', float('nan'))
         neff = diag.get('eff_samples')
         neff_s = 'n/a' if neff is None else str(neff)
+        runs = diag.get('run_logz') or []
+        runs_s = (f' ({len(runs)} runs, SD {np.std(runs, ddof=1):.3f})'
+                  if len(runs) > 1 else '')
         print(colored(
-            f'\t\t\tFit health{tag}: log Z = {lnz:.3f} +/- {lnzerr:.3f} | '
-            f'eff. samples {neff_s}', 'cyan'))
+            f'\t\t\tFit health{tag}: log Z = {lnz:.3f} +/- {lnzerr:.3f}'
+            f'{runs_s} | eff. samples {neff_s}', 'cyan'))
         for f in diag.get('edge_flags', []):
             print(colored(
                 f"\t\t\t  WARNING: {f['param']} posterior pegged at the "
@@ -6148,9 +6201,14 @@ def _bma_grid_worker(index):
 
 
 def dynesty_loglike_bma(cube, interpolator):
-    """Dynesty log likelihood wrapper for BMA."""
-    theta = build_params(cube, coordinator, fixed, use_norm)
-    return log_likelihood(theta, star, interpolator, use_norm, av_law)
+    """Dynesty log likelihood wrapper with an explicit grid interpolator
+    (``dynesty_log_like`` reads the module-global one)."""
+    theta = build_params(
+        cube, flux, flux_er, filts, coordinator, fixed, use_norm
+    )
+    return log_likelihood(theta, flux, flux_er, wave,
+                          filts, interpolator, use_norm, av_law,
+                          binary=binary, contrast=contrast)
 
 
 def dynesty_log_like(cube):
