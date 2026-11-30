@@ -8,15 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- **ln Z is the mean of four independent dynesty runs per grid.** A single
-  run's quoted error undercounted its run-to-run scatter by 1.1-2.3x on
-  ARIADNE II M dwarfs (nlive 500, dlogz 0.1), moving the model-averaging
-  weights by ~0.5 nat between repeats. The defaults (`setup=['dynesty']`) are
-  now nlive 2000, dlogz 0.01 and `nruns` 4 (new slot 8 of `setup`); ln Z is
-  the mean of the runs, its error `max(SD/sqrt(4), sqrt(mean(err^2)/4))`, the
-  posterior the merged run. `nruns=1` restores a single run. `Fitter.seed`
-  seeds every run (one stream per grid and run). Same defaults and formula as
-  MOIRAI and astroLACHESIS.
+- **One dynesty run per grid, with an honest ln Z error.** ln Z is the run's
+  own; there is no number-of-runs setting. Two effects made a single run's
+  ln Z scatter between seeds by 1.3-2.4x its quoted error on ARIADNE II M
+  dwarfs. rwalk proposals had not decorrelated: `walks` (setup slot 7, `None`
+  = default) is now max(50, 10 * ndim) at target acceptance 0.25 (was
+  max(25, 5 * ndim) at dynesty's 0.5). And every replacement starts from a
+  copy of a live point, so the live set is a branching population whose
+  shares between separated regions drift; Skilling's sqrt(H/n), which
+  jitter_run and resample_run reproduce, misses that (BT-Settl still
+  scattered 1.5x at the new walks). The reported error is now the
+  genealogical bootstrap over founder families (`astroARIADNE/genealogy.py`,
+  from DAEDALUS d9e8af4), with dynesty's error kept in the provenance as
+  `logzerr_skilling` and used with `threads > 1` (a proposal pool) or the
+  dynamic sampler. On Gaia DR3 5568864873853123456 and 147546080967742720
+  (11 seeds each, BT-Settl and NewEra) the seed SD is 0.8-1.1 times the quoted
+  error (pooled rms z 1.0), at ~17M likelihood calls per grid, half the
+  cost of the previous four runs (tests/benchmarks/evidence_reproducibility.json).
+  Defaults nlive 2000, dlogz 0.01. `Fitter.seed` seeds the run (one stream
+  per grid).
 - **Model-averaged posterior mixes the grids by their weights alone.** The
   KDE behind `weighted_samples` gave each grid its weight times its chain
   length; every grid now enters with its model weight.
@@ -24,7 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Fit provenance.** Every `<grid>_out.pkl` carries `provenance` (ARIADNE
   commit and version, dynesty version, nlive, dlogz, bound, sample, walks,
-  nruns, seed, ndim, ncall, niter and the per-run ln Z and errors);
+  facc, seed, ndim, ncall, niter, the ln Z error method and dynesty's own
+  error);
   `BMA.pkl` and `ariadne_result.nc` carry the shared record and each grid's.
   A copy that is not a git checkout reads the commit from `ARIADNE_COMMIT`.
 - **Excess-model colours in the plot settings.** `plot_settings.dat` takes

@@ -19,7 +19,7 @@ for _k in ('ruwe', 'astrometric_excess_noise_sig', 'non_single_star'):
     if _ast.get(_k) is not None:
         setattr(s, _k, _ast[_k])
 f = Fitter(); f.star = s
-f.setup = ['dynesty']   # library defaults: nlive 2000, dlogz 0.01, 4 runs
+f.setup = ['dynesty']   # library defaults: nlive 2000, dlogz 0.01, one run
 f.seed = seed
 f.av_law = 'fitzpatrick'; f.estimate_age = False
 f.irx_error_budget = 'covariant'
@@ -39,7 +39,7 @@ res['lnbf'] = sm.get('lnbf_disk_companion'); res['excess_class'] = sm.get('exces
 res['noise_params'] = [n for n in (f.star.filter_names if hasattr(f.star, 'filter_names') else [])][:0]
 json.dump(res, open(f'{root}/res_{gaia_id}_s{seed}.json', 'w'), indent=1, default=float)
 print(json.dumps(res, default=float))
-# provenance of each grid (commit, settings, per-run ln Z)
+# provenance of each grid (commit, sampler settings, ln Z error method)
 res['provenance'] = {}
 for p in sorted(glob.glob(f'{out}/*_out.pkl')):
     o = pickle.load(open(p, 'rb'))
