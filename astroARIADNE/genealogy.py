@@ -263,3 +263,33 @@ def genealogy_logz_err(results, parent_of, seed, fallback,
     if not np.isfinite(err) or err <= 0:
         return float(fallback), "skilling"
     return float(err), "genealogy_bootstrap"
+
+
+def dynesty_finite_fraction(logl, nlive, logvol_init=0.0):
+    """ln of the prior fraction with finite ln L that a static dynesty run
+    started from, and the variance of that estimate.
+
+    dynesty (>= 2.1) handles a region of -inf likelihood (grid holes)
+    correctly in ln Z: initial draws with -inf are kept as a tie at
+    ``-1e300`` (or the model's own floor) and the run starts at
+    ``logvol_init = -ln(attempts)``, shrinking linearly through the tie.
+    The volume of the finite region, f_hat = exp(logvol_init) k / n with
+    k = nlive minus the leading tie, is a binomial estimate whose variance
+    (1 - f_hat) / k on ln f_hat is in neither dynesty's error nor the
+    genealogical bootstrap (which starts every replica at ln X = 0); it
+    goes into the ln Z error in quadrature. Returns ``(ln f_hat, var)``;
+    ``(0, 0)`` for an all-finite start."""
+    logl = np.asarray(logl, float)
+    n = int(nlive)
+    if logl.size == 0 or n <= 0:
+        return 0.0, 0.0
+    k_bad = int(np.argmax(logl != logl[0])) if np.any(logl != logl[0]) else logl.size
+    if k_bad == 1 and logl[0] > -1e299:       # a lone lowest point, not a tie
+        k_bad = 0
+    k_bad = min(k_bad, n - 1)
+    k = n - k_bad
+    f = float(np.exp(logvol_init)) * k / n
+    if f >= 1.0:
+        return 0.0, 0.0
+    return float(np.log(f)), float((1.0 - f) / k)
+

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **ln Z error counts the starting-volume noise of off-grid prior volume.**
+  Where part of the prior box has ln L = -inf, dynesty gets ln Z right but
+  starts at ln f_hat, a binomial estimate whose variance (1 - f_hat) / k
+  was in neither the genealogical nor Skilling's error (seed scatter 1.39x
+  the quoted error at f = 0.05). It is now added in quadrature
+  (`genealogy.dynesty_finite_fraction`; provenance
+  `ln_finite_fraction(_err)`; static sampler).
+
 ### Changed
 - **One dynesty run per grid, with an honest ln Z error.** ln Z is the run's
   own; there is no number-of-runs setting. Two effects made a single run's
