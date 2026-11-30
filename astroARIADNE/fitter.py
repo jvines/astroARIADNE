@@ -27,7 +27,8 @@ from .config import (filesdir, gridsdir, priorsdir, filter_names, colors,
                      iso_mask, iso_bands, grid_wave_coverage,
                      COOL_COMPANION_GRIDS, irx_bands)
 from .error import *
-from .genealogy import genealogy_logz_err, record_dynesty_genealogy
+from .genealogy import (DYNAMIC_FALLBACK_WARNING, HOOK_FAILED_WARNING,
+                        genealogy_logz_err, record_dynesty_genealogy)
 # ``isochrones`` (and the MIST grids) are a heavy, optional dependency used
 # only for the post-fit age/mass estimate (estimate_age=True). Import it
 # lazily so the photosphere/IR-excess fit runs without it.
@@ -4233,6 +4234,7 @@ class Fitter:
             kw.update(pool=pool, queue_size=self._threads)
         self._parent_of = None
         if self._dynamic:
+            warnings.warn(DYNAMIC_FALLBACK_WARNING, RuntimeWarning)
             self.sampler = dynesty.DynamicNestedSampler(
                 dynesty_log_like, pt_dynesty, self.ndim, **kw)
             self.sampler.run_nested(dlogz_init=self._dlogz,
@@ -4242,13 +4244,13 @@ class Fitter:
             self.sampler = dynesty.NestedSampler(
                 dynesty_log_like, pt_dynesty, self.ndim,
                 nlive=self._nlive, **kw)
-            # Copy genealogy for the ln Z error (serial proposals only; a
-            # queue of parallel proposals breaks the parent bookkeeping).
-            if pool is None:
-                try:
-                    self._parent_of = record_dynesty_genealogy(self.sampler)
-                except Exception:
-                    self._parent_of = None
+            # Copy genealogy for the ln Z error, serial or with a proposal
+            # pool (astroARIADNE/genealogy.py).
+            try:
+                self._parent_of = record_dynesty_genealogy(self.sampler)
+            except Exception as e:
+                warnings.warn(HOOK_FAILED_WARNING.format(e), RuntimeWarning)
+                self._parent_of = None
             self.sampler.run_nested(dlogz=self._dlogz)
         return self.sampler.results
 

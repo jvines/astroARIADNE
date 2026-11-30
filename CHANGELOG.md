@@ -20,8 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scattered 1.5x at the new walks). The reported error is now the
   genealogical bootstrap over founder families (`astroARIADNE/genealogy.py`,
   from DAEDALUS d9e8af4), with dynesty's error kept in the provenance as
-  `logzerr_skilling` and used with `threads > 1` (a proposal pool) or the
-  dynamic sampler. On Gaia DR3 5568864873853123456 and 147546080967742720
+  `logzerr_skilling`. The genealogy is recorded with a proposal pool
+  (`threads > 1`) as well; only the dynamic sampler, whose batch samplers
+  dynesty builds internally, quotes Skilling's error, with a warning. On Gaia DR3 5568864873853123456 and 147546080967742720
   (11 seeds each, BT-Settl and NewEra) the seed SD is 0.8-1.1 times the quoted
   error (pooled rms z 1.0), at ~17M likelihood calls per grid, half the
   cost of the previous four runs (tests/benchmarks/evidence_reproducibility.json).

@@ -1095,7 +1095,8 @@ dict with:
   the provenance) misses; rwalk takes max(50, 10 * ndim) steps at target
   acceptance 0.25. The run's ln Z then scatters between seeds by about the
   quoted error (before, 1.3-2.4 times more on M-dwarf fits, which moved the
-  model-averaging weights between repeats).
+  model-averaging weights between repeats). This holds with `threads > 1`
+  too; the dynamic sampler alone quotes dynesty's error, with a warning.
 - `out['provenance']` (each grid's pickle, and `BMA.pkl` / `ariadne_result.nc`
   for the whole fit) records the ARIADNE commit, the dynesty version and the
   sampler settings as run (walks, facc, seed, ncall, niter).

@@ -37,9 +37,13 @@ def _loglike(cube):
                  - NDIM * np.log(SIG * np.sqrt(2 * np.pi)))
 
 
+def _identity(u):
+    return u
+
+
 def _toy_fitter(monkeypatch, setup, seed):
     monkeypatch.setattr(fitter_mod, 'dynesty_log_like', _loglike)
-    monkeypatch.setattr(fitter_mod, 'pt_dynesty', lambda u: u)
+    monkeypatch.setattr(fitter_mod, 'pt_dynesty', _identity)
     monkeypatch.setattr(fitter_mod, 'star', SimpleNamespace(
         filter_mask=np.ones(1, bool), flux=np.ones(1), flux_er=np.ones(1),
         filter_names=np.array(['x']), wave=np.ones(1)), raising=False)
@@ -146,3 +150,28 @@ def test_bma_mixture_weights_ignore_chain_length(tmp_path):
     assert frac_b == pytest.approx(0.5, abs=0.03)
     assert avg['provenance']['per_grid']['a']['sampler']['nlive'] == 2000
     assert avg['provenance']['ariadne_commit'] == git_commit()
+
+
+def test_genealogy_error_with_a_proposal_pool(monkeypatch):
+    """threads > 1 runs the proposals in a pool; the error is still the
+    genealogical bootstrap, not Skilling's."""
+    f, saved = _toy_fitter(
+        monkeypatch, ['dynesty', 200, 0.1, 'multi', 'rwalk', 2, False],
+        seed=5)
+    f.fit_dynesty(out_file='unused')
+    s = saved['prov']['sampler']
+    assert s['threads'] == 2
+    assert s['logzerr_method'] == 'genealogy_bootstrap'
+    assert saved['logzerr'] > 0 and saved['logzerr'] != s['logzerr_skilling']
+    assert saved['logz'] == pytest.approx(LNZ_TRUE, abs=4 * saved['logzerr'])
+
+
+def test_dynamic_sampler_warns_and_quotes_skilling(monkeypatch):
+    f, saved = _toy_fitter(
+        monkeypatch, ['dynesty', 100, 0.5, 'multi', 'rwalk', 1, True],
+        seed=6)
+    with pytest.warns(RuntimeWarning, match='dynamic nested sampling'):
+        f.fit_dynesty(out_file='unused')
+    s = saved['prov']['sampler']
+    assert s['logzerr_method'] == 'skilling'
+    assert saved['logzerr'] == s['logzerr_skilling']

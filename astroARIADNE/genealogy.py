@@ -160,6 +160,17 @@ class GenealogyBootstrap:
             lz.append(z)
         return np.asarray(lz), np.asarray(lzk).reshape(len(lz), K)
 
+DYNAMIC_FALLBACK_WARNING = (
+    "dynamic nested sampling: the genealogical-bootstrap ln Z error is not "
+    "available (dynesty builds each batch's sampler internally and renumbers "
+    "its iterations, so the copy genealogy cannot be recorded); the quoted "
+    "ln Z error is dynesty's Skilling estimate, which under-states the "
+    "seed-to-seed scatter when the live points drift between separated "
+    "regions. Use the static sampler for an honest error.")
+HOOK_FAILED_WARNING = (
+    "could not record the copy genealogy ({}); the quoted ln Z error falls "
+    "back to dynesty's Skilling estimate, which can under-state the scatter.")
+
 
 def record_dynesty_genealogy(sampler):
     """Record the copy genealogy of a static ``dynesty`` sampler.
@@ -172,19 +183,37 @@ def record_dynesty_genealogy(sampler):
     the ``parent`` argument of :class:`GenealogyBootstrap`, used together
     with ``results.samples_it`` as ``birth``, ``results.niter`` and
     ``results.logl``. The chain itself is unchanged.
+
+    Works with a proposal pool (``pool=``, ``queue_size > 1``): dynesty
+    proposes a whole queue in the main process, evolves it in parallel and
+    consumes it first in, first out, so each proposal's parent is queued
+    alongside it and taken off when its point is consumed. The parent is
+    identified by its sample id and birth iteration, which stay valid in
+    ``results`` even after it has died while its child was queued.
     """
+    pending = []          # parents of the queued proposals, queue order
     last = {}
     parents = {}
     orig_propose = sampler.propose_live
+    orig_fill = sampler._fill_queue
+    orig_get = sampler._get_point_value
     orig_new = sampler._new_point
 
     def propose_live(*args):
         u, ax = orig_propose(*args)
         hit = np.flatnonzero(np.all(sampler.live_u == u, axis=1))
-        if hit.size:
-            i = int(hit[0])
-            last["key"] = (i, int(sampler.live_it[i]))
+        pending.append((int(hit[0]), int(sampler.live_it[hit[0]]))
+                       if hit.size else None)
         return u, ax
+
+    def fill_queue(loglstar):
+        del pending[:]    # only refilled once the queue is empty
+        return orig_fill(loglstar)
+
+    def get_point_value(loglstar):
+        ret = orig_get(loglstar)
+        last["key"] = pending.pop(0) if pending else None
+        return ret
 
     def new_point(loglstar):
         out = orig_new(loglstar)
@@ -192,6 +221,8 @@ def record_dynesty_genealogy(sampler):
         return out
 
     sampler.propose_live = propose_live
+    sampler._fill_queue = fill_queue
+    sampler._get_point_value = get_point_value
     sampler._new_point = new_point
 
     def parent_of(results) -> np.ndarray:
