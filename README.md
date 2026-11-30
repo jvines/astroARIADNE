@@ -548,10 +548,9 @@ bound = 'multi'
 sample = 'rwalk'
 threads = 4
 dynamic = False
-walks = None     # rwalk steps per proposal; None: max(25, 5 * ndim)
-nruns = 4        # independent runs per grid; ln Z is their mean
+walks = None     # rwalk steps per proposal; None: max(50, 10 * ndim)
 
-setup = [engine, nlive, dlogz, bound, sample, threads, dynamic, walks, nruns]
+setup = [engine, nlive, dlogz, bound, sample, threads, dynamic, walks]
 # ['dynesty'] alone gives these defaults with threads = 1.
 
 # This is also ARIADNE's default ensemble, so setting `f.models` is optional —
@@ -751,11 +750,12 @@ the same bands for the evidences to be comparable.
 
 **Performance & tuning knobs.** A few optional attributes control runtime:
 
-- `f.walks` (default `None`, which means `max(25, 5 * ndim)`): number of
-  `rwalk` MCMC steps per proposal. Can also be passed as an 8th element of
-  `setup`. Fewer steps are faster but mix less: a flat 25 in the 20 to 40
-  dimensions of a fit lets the live points lose their spread, which biases
-  the evidence low and collapses the distance posterior.
+- `f.walks` (default `None`, which means `max(50, 10 * ndim)`): number of
+  `rwalk` MCMC steps per proposal, run at target acceptance 0.25. Can also
+  be passed as the 8th element of `setup`. Fewer steps are faster but mix
+  less: too few let the live points lose their spread, which biases the
+  evidence low, collapses the distance posterior and makes ln Z scatter
+  between seeds by more than its quoted error.
 - `f.n_grid_jobs` (default `1`): number of BMA model grids to fit
   concurrently, one core each. Set to `len(models)` to run them all at once.
   **CAUTION:** this spawns that many processes — pick a value your machine's
@@ -1088,15 +1088,17 @@ Every fit now records a purely diagnostic health summary (it never alters the
 fit) and prints it after the run. Each grid's pickle carries an `out['diagnostics']`
 dict with:
 
-- `logz` / `logzerr` — the grid's log-evidence and its error. With `nruns`
-  runs per grid (default 4) `logz` is the mean of the runs and `logzerr` the
-  larger of their scatter over sqrt(nruns) and their quoted errors added in
-  quadrature over nruns; `run_logz` lists the runs. A single dynesty run's own
-  error undercounts its run-to-run scatter (by 1.1-2.3x on M-dwarf fits at
-  nlive 500), which moves the model-averaging weights between repeats.
+- `logz` / `logzerr` — the grid's log-evidence and its error, from one
+  dynesty run. The error is the genealogical bootstrap over the run's
+  founder families, which carries the drift of the live points between
+  separated regions that dynesty's own error (kept as `logzerr_skilling` in
+  the provenance) misses; rwalk takes max(50, 10 * ndim) steps at target
+  acceptance 0.25. The run's ln Z then scatters between seeds by about the
+  quoted error (before, 1.3-2.4 times more on M-dwarf fits, which moved the
+  model-averaging weights between repeats).
 - `out['provenance']` (each grid's pickle, and `BMA.pkl` / `ariadne_result.nc`
   for the whole fit) records the ARIADNE commit, the dynesty version and the
-  sampler settings as run, with the per-run ln Z.
+  sampler settings as run (walks, facc, seed, ncall, niter).
 - `eff_samples` — the Kish effective sample size of the importance weights; a
   low value flags an under-sampled, unreliable posterior.
 - `dlogz_final` — the last log-evidence increment, a convergence proxy.
