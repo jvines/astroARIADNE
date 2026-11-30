@@ -28,7 +28,8 @@ from .config import (filesdir, gridsdir, priorsdir, filter_names, colors,
                      COOL_COMPANION_GRIDS, irx_bands)
 from .error import *
 from .genealogy import (DYNAMIC_FALLBACK_WARNING, HOOK_FAILED_WARNING,
-                        genealogy_logz_err, record_dynesty_genealogy)
+                        dynesty_finite_fraction, genealogy_logz_err,
+                        record_dynesty_genealogy)
 # ``isochrones`` (and the MIST grids) are a heavy, optional dependency used
 # only for the post-fit age/mass estimate (estimate_age=True). Import it
 # lazily so the photosphere/IR-excess fit runs without it.
@@ -4288,11 +4289,20 @@ class Fitter:
             results, getattr(self, '_parent_of', None),
             zlib.crc32(f'{self.seed}:{self._grid}'.encode()),
             logzerr_skilling)
+        # Prior volume with ln L = -inf (off-grid corners of the box):
+        # dynesty's ln Z is right, but the binomial noise of its starting
+        # volume ln f_hat is in neither error (static sampler only).
+        ln_f, ln_f_var = (0.0, 0.0) if self._dynamic else dynesty_finite_fraction(
+            results.logl, int(self._nlive),
+            float(getattr(self.sampler, 'logvol_init', 0.0)))
+        logzerr = float(np.hypot(logzerr, np.sqrt(ln_f_var)))
         settings = self.sampler_settings()
         settings.update(ncall=int(np.sum(results.ncall)),
                         niter=int(results.niter),
                         logzerr_method=err_method,
-                        logzerr_skilling=logzerr_skilling)
+                        logzerr_skilling=logzerr_skilling,
+                        ln_finite_fraction=ln_f,
+                        ln_finite_fraction_err=float(np.sqrt(ln_f_var)))
         self._evidence = {'logz': logz, 'logzerr': logzerr,
                           'provenance': fit_provenance(settings)}
         if out_file is None:
