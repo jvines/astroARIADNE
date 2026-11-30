@@ -27,6 +27,7 @@ from .config import (filesdir, gridsdir, priorsdir, filter_names, colors,
                      iso_mask, iso_bands, grid_wave_coverage,
                      COOL_COMPANION_GRIDS, irx_bands)
 from .error import *
+from .genealogy import genealogy_logz_err, record_dynesty_genealogy
 # ``isochrones`` (and the MIST grids) are a heavy, optional dependency used
 # only for the post-fit age/mass estimate (estimate_age=True). Import it
 # lazily so the photosphere/IR-excess fit runs without it.
@@ -41,7 +42,7 @@ from .provenance import code_provenance, fit_provenance
 
 try:
     import dynesty
-    from dynesty.utils import resample_equal, merge_runs
+    from dynesty.utils import resample_equal
 
     bma_flag = True
 except ModuleNotFoundError:
@@ -902,39 +903,16 @@ def _cool_abs_g():
     return float(np.interp(_COOL_BP_RP, t[ok, 0], t[ok, 3]))
 
 
-# Nested-sampling defaults (MOIRAI 118f3bd, astroLACHESIS 7f68cca). A single
-# dynesty run's logzerr assumes perfect constrained-prior sampling. On ARIADNE II
-# M dwarfs (Gaia DR3 5568864873853123456 and 147546080967742720; nlive 500,
-# dlogz 0.1, one run, four seeds) the run-to-run ln Z scatter was 1.1-2.3 times
-# the quoted error (BT-Settl 0.53 against 0.23), moving the BT-Settl/NewEra
-# model-averaging weights by ~0.5 nat between repeats. Four runs at nlive 2000
-# average that scatter down and quote an error that covers it.
+# Nested-sampling defaults. ln Z and its error come from ONE dynesty run per
+# grid; see default_walks for how that run is made honest.
 DEFAULT_NLIVE = 2000
 DEFAULT_DLOGZ = 0.01
-DEFAULT_NRUNS = 4
-
-
-def combine_run_evidences(run_logz, run_logzerr):
-    """ln Z and its error from K independent nested-sampling runs.
-
-    ln Z is the mean of the runs. Its error is the larger of the standard
-    error from their scatter, ``SD / sqrt(K)``, and the quadrature mean of
-    their quoted errors over ``sqrt(K)``, ``sqrt(mean(err**2) / K)``: the
-    scatter catches what a single run's error misses, and the quoted errors
-    floor it when K runs happen to agree by chance. K = 1 returns the run.
-    """
-    z = np.asarray(run_logz, dtype=float)
-    e = np.asarray(run_logzerr, dtype=float)
-    k = z.size
-    if k == 1:
-        return float(z[0]), float(e[0])
-    return float(z.mean()), float(max(z.std(ddof=1) / np.sqrt(k),
-                                      np.sqrt(np.mean(e ** 2) / k)))
+DEFAULT_FACC = 0.25        # rwalk target acceptance (dynesty: 0.5)
 
 
 def default_walks(ndim):
     """rwalk steps per proposal for a fit of ``ndim`` free parameters:
-    ``max(25, 5 * ndim)``.
+    ``max(50, 10 * ndim)``, run at target acceptance :data:`DEFAULT_FACC`.
 
     A fit has six stellar parameters and one excess-noise term per band, 20 to
     40 dimensions. dynesty's flat 25 steps are too few there: a random walk
@@ -944,9 +922,17 @@ def default_walks(ndim):
     ranged over 605-646 between repeats and the distance posterior collapsed
     to 93.9 +- 1.9 pc against a prior of 113.0 +- 4.9 pc, although the
     likelihood depends on R/d only; with 150 steps ln Z was 651-658 and the
-    distance posterior was the prior. Five steps per dimension is the rule of
-    MOIRAI's daedalus backend."""
-    return max(25, 5 * int(ndim))
+    distance posterior was the prior.
+
+    Five steps per dimension still left a single run's ln Z scattering by
+    1.3-2.4 times its quoted error between seeds on the ARIADNE II M dwarfs
+    (Gaia DR3 5568864873853123456 and 147546080967742720, nlive 2000): the
+    walks had not decorrelated. Ten steps per dimension at target acceptance
+    0.25 (larger proposal steps) fix that, the rule MOIRAI and astroLACHESIS
+    use; the drift of the live shares between separated regions, which no
+    walk length cures, is carried by the genealogical-bootstrap ln Z error
+    (astroARIADNE.genealogy; tests/benchmarks/evidence_reproducibility.json)."""
+    return max(50, 10 * int(ndim))
 
 
 class CompanionAstrometricPrior:
@@ -2308,14 +2294,11 @@ class Fitter:
     setup : list
         Sampler configuration. The first element selects the engine
         (``'dynesty'``); the remaining elements are
-        ``[nlive, dlogz, bound, sample, threads, dynamic, walks, nruns]``.
+        ``[nlive, dlogz, bound, sample, threads, dynamic, walks]``.
         ``['dynesty']`` alone takes the defaults: nlive 2000, dlogz 0.01,
-        ``'multi'``, ``'rwalk'``, one thread, static sampling, walks from the
-        dimension and four runs. ``nruns`` (slot 8, absent or ``None`` -> 4)
-        independent runs are made per grid: ln Z is their mean and its error
-        the larger of their scatter over sqrt(nruns) and their quoted errors
-        added in quadrature over nruns (:func:`combine_run_evidences`); the
-        posterior is the merged run. ``nruns=1`` restores a single run.
+        ``'multi'``, ``'rwalk'``, one thread, static sampling and walks from
+        the dimension. Each grid is one dynesty run; ln Z and its error are
+        that run's.
     seed : int or None
         Seeds every dynesty run (independent streams per grid and per run).
         Default ``None``: fresh entropy.
@@ -2349,7 +2332,7 @@ class Fitter:
         the combined chain length.
     walks : int or None
         Number of ``rwalk`` MCMC steps per dynesty proposal; also settable as
-        ``setup[7]``. Default ``None``: ``max(25, 5 * ndim)``
+        ``setup[7]``. Default ``None``: ``max(50, 10 * ndim)``
         (:func:`default_walks`).
     av_law : str
         Extinction law. Default ``'fitzpatrick'``.
@@ -2464,7 +2447,7 @@ class Fitter:
         # Number of MCMC steps per proposal for dynesty's rwalk sampler. None
         # (default) scales it with the dimension of the fit: default_walks().
         self.walks = None
-        # Seed of the dynesty runs (None: fresh entropy). See _run_streams.
+        # Seed of the dynesty run (None: fresh entropy). See _run_stream.
         self.seed = None
         # Number of BMA model grids to fit concurrently, each on a single
         # core. 1 (default) keeps the original sequential behaviour. Set this
@@ -2566,8 +2549,12 @@ class Fitter:
                 self._sample = 'rwalk'
                 self._threads = 1
                 self._dynamic = False
-                self.nruns = DEFAULT_NRUNS
             else:
+                if len(setup) > 8:
+                    InputError(
+                        'setup takes at most 8 elements [engine, nlive, '
+                        'dlogz, bound, sample, threads, dynamic, walks], '
+                        f'got {len(setup)}').__raise__()
                 self._nlive = setup[1]
                 self._dlogz = setup[2]
                 self._bound = setup[3]
@@ -2579,13 +2566,6 @@ class Fitter:
                 # scaled with the dimension, see default_walks).
                 if len(setup) > 7:
                     self.walks = setup[7]
-                # Optional 9th element: independent runs per grid (absent or
-                # None -> DEFAULT_NRUNS). See combine_run_evidences.
-                nr = setup[8] if len(setup) > 8 else None
-                self.nruns = DEFAULT_NRUNS if nr is None else int(nr)
-            if self.nruns < 1:
-                InputError(f'nruns must be >= 1, got {self.nruns}'
-                           ).__raise__()
 
     @property
     def norm(self):
@@ -2672,8 +2652,7 @@ class Fitter:
             'setup': (self._engine, self._nlive, self._dlogz,
                       getattr(self, '_bound', None),
                       getattr(self, '_sample', None),
-                      getattr(self, '_dynamic', None),
-                      int(getattr(self, 'nruns', 1))),
+                      getattr(self, '_dynamic', None)),
             'av_law': str(getattr(self, '_av_law', None)),
             'fixed': [float(x) for x in np.ravel(self.fixed)],
             'coordinator': [int(x) for x in np.ravel(self.coordinator)],
@@ -4233,24 +4212,26 @@ class Fitter:
             'Bayesian Model Averaging', self.norm)
         pass
 
-    def _run_streams(self, grid=None):
-        """One random generator per run: independent child streams of
-        ``seed`` keyed on the grid name, or fresh entropy when ``seed`` is
-        None."""
+    def _run_stream(self, grid=None):
+        """The run's random generator: a child stream of ``seed`` keyed on the
+        grid name, or fresh entropy when ``seed`` is None."""
         if self.seed is None:
-            return [np.random.default_rng() for _ in range(self.nruns)]
+            return np.random.default_rng()
         key = zlib.crc32(str(grid if grid is not None else self._grid)
                          .encode())
         ss = np.random.SeedSequence(int(self.seed), spawn_key=(key,))
-        return [np.random.default_rng(c) for c in ss.spawn(self.nruns)]
+        return np.random.default_rng(ss.spawn(1)[0])
 
     def _one_nested_run(self, rstate, pool=None):
         """One dynesty run with the configured sampler; returns its results.
         ``self.sampler`` keeps the sampler (dumped by fit_bma on failure)."""
         kw = dict(bound=self._bound, sample=self._sample,
                   walks=self._rwalk_steps(), rstate=rstate)
+        if self._sample == 'rwalk':
+            kw['facc'] = DEFAULT_FACC
         if pool is not None:
             kw.update(pool=pool, queue_size=self._threads)
+        self._parent_of = None
         if self._dynamic:
             self.sampler = dynesty.DynamicNestedSampler(
                 dynesty_log_like, pt_dynesty, self.ndim, **kw)
@@ -4261,6 +4242,13 @@ class Fitter:
             self.sampler = dynesty.NestedSampler(
                 dynesty_log_like, pt_dynesty, self.ndim,
                 nlive=self._nlive, **kw)
+            # Copy genealogy for the ln Z error (serial proposals only; a
+            # queue of parallel proposals breaks the parent bookkeeping).
+            if pool is None:
+                try:
+                    self._parent_of = record_dynesty_genealogy(self.sampler)
+                except Exception:
+                    self._parent_of = None
             self.sampler.run_nested(dlogz=self._dlogz)
         return self.sampler.results
 
@@ -4271,17 +4259,14 @@ class Fitter:
                 'bound': self._bound, 'sample': self._sample,
                 'walks': (self._rwalk_steps() if self._sample == 'rwalk'
                           else self.walks),
+                'facc': DEFAULT_FACC if self._sample == 'rwalk' else None,
                 'threads': self._threads, 'dynamic': bool(self._dynamic),
-                'nruns': self.nruns, 'seed': self.seed,
+                'seed': self.seed,
                 'ndim': int(getattr(self, 'ndim', 0) or 0)}
 
     def fit_dynesty(self, out_file=None):
-        """Run dynesty ``nruns`` times and save the combined result.
-
-        ln Z is the mean of the runs with the error of
-        :func:`combine_run_evidences`; the posterior is the merged run
-        (``dynesty.utils.merge_runs``). The per-run ln Z and the sampler
-        settings go into the output's provenance."""
+        """Run dynesty once and save the result. ln Z and its error are the
+        run's; the sampler settings go into the output's provenance."""
         # Set up some globals
         global mask, flux, flux_er, filts, wave
         mask = star.filter_mask
@@ -4289,24 +4274,23 @@ class Fitter:
         flux_er = star.flux_er[mask]
         filts = star.filter_names[mask]
         wave = star.wave[mask]
-        streams = self._run_streams()
-        runs = []
+        rs = self._run_stream()
         if self._threads > 1:
             with Pool(self._threads) as executor:
-                for rs in streams:
-                    runs.append(self._one_nested_run(rs, pool=executor))
+                results = self._one_nested_run(rs, pool=executor)
         else:
-            for rs in streams:
-                runs.append(self._one_nested_run(rs))
-        run_logz = [float(r.logz[-1]) for r in runs]
-        run_logzerr = [float(r.logzerr[-1]) for r in runs]
-        logz, logzerr = combine_run_evidences(run_logz, run_logzerr)
-        results = runs[0] if len(runs) == 1 else merge_runs(runs)
+            results = self._one_nested_run(rs)
+        logz = float(results.logz[-1])
+        logzerr_skilling = float(results.logzerr[-1])
+        logzerr, err_method = genealogy_logz_err(
+            results, getattr(self, '_parent_of', None),
+            zlib.crc32(f'{self.seed}:{self._grid}'.encode()),
+            logzerr_skilling)
         settings = self.sampler_settings()
-        settings.update(
-            run_logz=run_logz, run_logzerr=run_logzerr,
-            ncall=int(sum(int(np.sum(r.ncall)) for r in runs)),
-            niter=int(sum(int(r.niter) for r in runs)))
+        settings.update(ncall=int(np.sum(results.ncall)),
+                        niter=int(results.niter),
+                        logzerr_method=err_method,
+                        logzerr_skilling=logzerr_skilling)
         self._evidence = {'logz': logz, 'logzerr': logzerr,
                           'provenance': fit_provenance(settings)}
         if out_file is None:
@@ -4352,8 +4336,8 @@ class Fitter:
         logdat = '#Parameter\tmedian\tupper\tlower\t3sig_CI\n'
         log_out = self.out_folder + '/' + 'best_fit.dat'
         lnz, lnzer, posterior_samples = self.dynesty_results(results)
-        # Several runs (fit_dynesty): the evidence is their mean with the
-        # combined error, not the merged run's own estimate.
+        # fit_dynesty: the run's ln Z with the genealogical-bootstrap error
+        # (dynesty's own Skilling error stays in the provenance).
         ev = getattr(self, '_evidence', None)
         if ev:
             lnz, lnzer = ev['logz'], ev['logzerr']
@@ -4557,9 +4541,6 @@ class Fitter:
             grid_axes=grid_axes, priors=getattr(self, 'priors', None))
         out['diagnostics']['logz'] = float(lnz)
         out['diagnostics']['logzerr'] = float(lnzer)
-        _runs = out['provenance'].get('sampler', {}).get('run_logz')
-        if _runs is not None:
-            out['diagnostics']['run_logz'] = list(_runs)
         if self.verbose:
             self._print_fit_health(out['diagnostics'], self.grid)
         else:
@@ -5838,12 +5819,9 @@ class Fitter:
         lnzerr = diag.get('logzerr', float('nan'))
         neff = diag.get('eff_samples')
         neff_s = 'n/a' if neff is None else str(neff)
-        runs = diag.get('run_logz') or []
-        runs_s = (f' ({len(runs)} runs, SD {np.std(runs, ddof=1):.3f})'
-                  if len(runs) > 1 else '')
         print(colored(
             f'\t\t\tFit health{tag}: log Z = {lnz:.3f} +/- {lnzerr:.3f}'
-            f'{runs_s} | eff. samples {neff_s}', 'cyan'))
+            f' | eff. samples {neff_s}', 'cyan'))
         for f in diag.get('edge_flags', []):
             print(colored(
                 f"\t\t\t  WARNING: {f['param']} posterior pegged at the "

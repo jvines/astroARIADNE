@@ -1,12 +1,11 @@
-"""ln Z is the mean of several independent dynesty runs, with an error that
-covers the run-to-run scatter, and every fit records its provenance.
+"""ln Z and its error come from one dynesty run per grid, and every fit
+records its provenance. There is no number-of-runs setting.
 
-A single dynesty run's logzerr assumes perfect constrained-prior sampling. On
-two ARIADNE II M dwarfs (nlive 500, dlogz 0.1, one run, four seeds) the ln Z
-scatter was 1.1-2.3 times the quoted error, enough to move the BT-Settl/NewEra
-model-averaging weights by ~0.5 nat between repeats (benchmark numbers in
-tests/benchmarks/evidence_reproducibility.json). The defaults are now nlive
-2000, dlogz 0.01 and four runs (MOIRAI 118f3bd, astroLACHESIS 7f68cca).
+dynesty's quoted error is right for independent constrained-prior draws; the
+excess seed-to-seed scatter seen on ARIADNE II M dwarfs (1.3-2.4x the quoted
+error at walks max(25, 5 ndim)) came from rwalk proposals that had not
+decorrelated. The defaults are now walks max(50, 10 ndim) at target acceptance
+0.25 (tests/benchmarks/evidence_reproducibility.json).
 
 The toy problem below is a 3-D Gaussian likelihood in a unit-cube prior, whose
 evidence is known analytically; the fit goes through Fitter.fit_dynesty and
@@ -23,8 +22,9 @@ import numpy as np
 import pytest
 
 import astroARIADNE.fitter as fitter_mod
-from astroARIADNE.fitter import (DEFAULT_DLOGZ, DEFAULT_NLIVE, DEFAULT_NRUNS,
-                                 Fitter, combine_run_evidences)
+import astroARIADNE.fitter as _fm
+from astroARIADNE.fitter import (DEFAULT_DLOGZ, DEFAULT_FACC, DEFAULT_NLIVE,
+                                 Fitter)
 from astroARIADNE.provenance import code_provenance, git_commit
 
 NDIM = 3
@@ -63,77 +63,63 @@ def _toy_fitter(monkeypatch, setup, seed):
     return f, saved
 
 
-def test_combined_error_formula():
-    z = [10.0, 10.4, 9.8, 10.2]
-    e = [0.05, 0.05, 0.05, 0.05]
-    lnz, err = combine_run_evidences(z, e)
-    assert lnz == pytest.approx(10.1)
-    assert err == pytest.approx(np.std(z, ddof=1) / 2)        # scatter wins
-    lnz, err = combine_run_evidences([10.0, 10.001, 9.999, 10.0],
-                                     [0.2, 0.2, 0.2, 0.2])
-    assert err == pytest.approx(0.1)                          # quoted errors floor it
-    assert combine_run_evidences([3.0], [0.4]) == (3.0, 0.4)  # one run: itself
-
-
-def test_defaults_and_setup_slot_8():
+def test_defaults_and_setup_has_no_runs_slot():
     f = Fitter()
-    assert (f._nlive, f._dlogz, f.nruns) == (2000, 0.01, 4)
-    assert (DEFAULT_NLIVE, DEFAULT_DLOGZ, DEFAULT_NRUNS) == (2000, 0.01, 4)
-    f.setup = ['dynesty', 500, 0.1, 'multi', 'rwalk', 1, False]
-    assert f.nruns == 4                         # absent slot -> default
-    f.setup = ['dynesty', 500, 0.1, 'multi', 'rwalk', 1, False, None, 2]
-    assert f.nruns == 2 and f.walks is None
-    f.setup = ['dynesty', 500, 0.1, 'multi', 'rwalk', 1, False, 40, None]
-    assert f.nruns == 4 and f.walks == 40
+    assert (f._nlive, f._dlogz) == (2000, 0.01)
+    assert (DEFAULT_NLIVE, DEFAULT_DLOGZ, DEFAULT_FACC) == (2000, 0.01, 0.25)
+    assert not hasattr(f, 'nruns')
+    assert not hasattr(_fm, 'DEFAULT_NRUNS')
+    assert not hasattr(_fm, 'combine_run_evidences')
+    f.setup = ['dynesty', 500, 0.1, 'multi', 'rwalk', 1, False, 40]
+    assert f.walks == 40 and not hasattr(f, 'nruns')
     with pytest.raises(BaseException):
-        f.setup = ['dynesty', 500, 0.1, 'multi', 'rwalk', 1, False, None, 0]
+        f.setup = ['dynesty', 500, 0.1, 'multi', 'rwalk', 1, False, None, 4]
 
 
-def test_fit_signature_tracks_nruns():
-    """A fit made with a different number of runs is not reused by fit_bma."""
-    f = Fitter()
-    f.priors, f.fixed, f.coordinator = {}, np.zeros(1), np.zeros(1)
-    a = f._fit_signature()['setup']
-    f.setup = ['dynesty', 2000, 0.01, 'multi', 'rwalk', 1, False, None, 1]
-    assert f._fit_signature()['setup'] != a
-
-
-def test_several_runs_average_and_record_provenance(monkeypatch):
+def test_one_run_and_its_provenance(monkeypatch):
     f, saved = _toy_fitter(
-        monkeypatch, ['dynesty', 200, 0.1, 'multi', 'rwalk', 1, False, None, 4],
+        monkeypatch, ['dynesty', 200, 0.1, 'multi', 'rwalk', 1, False],
         seed=11)
+    seen = {}
+    real = _fm.dynesty.NestedSampler
+
+    def spy(*a, **kw):
+        seen.update(kw)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(_fm.dynesty, 'NestedSampler', spy)
     f.fit_dynesty(out_file='unused')
+    assert (seen['walks'], seen['facc']) == (50, 0.25)
     prov = saved['prov']
-    runs = np.array(prov['sampler']['run_logz'])
-    errs = np.array(prov['sampler']['run_logzerr'])
-    assert runs.shape == (4,) and len(set(runs.tolist())) == 4
-    assert saved['logz'] == pytest.approx(runs.mean(), abs=1e-12)
-    assert saved['logzerr'] == pytest.approx(
-        max(runs.std(ddof=1) / 2, np.sqrt(np.mean(errs ** 2) / 4)))
-    assert saved['logz'] == pytest.approx(LNZ_TRUE, abs=4 * saved['logzerr'])
-    assert saved['nsamples'] > 3 * 200           # merged posterior: all runs
     s = prov['sampler']
-    assert (s['nlive'], s['dlogz'], s['nruns'], s['seed']) == (200, 0.1, 4, 11)
-    assert s['walks'] == 25 and s['ndim'] == NDIM and s['ncall'] > 0
+    assert saved['logz'] == saved['merged_logz']   # the run's own ln Z
+    assert saved['logz'] == pytest.approx(LNZ_TRUE, abs=4 * saved['logzerr'])
+    assert (s['nlive'], s['dlogz'], s['seed']) == (200, 0.1, 11)
+    assert (s['walks'], s['facc']) == (50, 0.25)
+    # the reported error is the genealogical bootstrap; Skilling's is kept
+    assert s['logzerr_method'] == 'genealogy_bootstrap'
+    assert s['logzerr_skilling'] > 0 and saved['logzerr'] > 0
+    assert saved['logzerr'] != s['logzerr_skilling']
+    assert s['ndim'] == NDIM and s['ncall'] > 0 and s['niter'] > 0
+    assert 'nruns' not in s and 'run_logz' not in s and 'run_logzerr' not in s
     assert prov['ariadne_commit'] == git_commit()
     assert prov['ariadne_version'] == code_provenance()['ariadne_version']
     assert f._evidence is None                   # consumed by save
     # the seed reproduces the fit
     g, again = _toy_fitter(
-        monkeypatch, ['dynesty', 200, 0.1, 'multi', 'rwalk', 1, False, None, 4],
+        monkeypatch, ['dynesty', 200, 0.1, 'multi', 'rwalk', 1, False],
         seed=11)
     g.fit_dynesty(out_file='unused')
-    assert again['prov']['sampler']['run_logz'] == list(runs)
+    assert again['logz'] == saved['logz']
 
 
 def test_seed_scatter_is_within_the_quoted_error(monkeypatch):
-    """Reproducibility: across independent seeds the combined ln Z scatters
-    by no more than its quoted error (roughly), and sits on the truth."""
+    """Across independent seeds one run's ln Z scatters by no more than its
+    quoted error (roughly), and sits on the truth."""
     lnz, err = [], []
     for seed in range(6):
         f, saved = _toy_fitter(
-            monkeypatch,
-            ['dynesty', 250, 0.05, 'multi', 'rwalk', 1, False, None, 4],
+            monkeypatch, ['dynesty', 250, 0.05, 'multi', 'rwalk', 1, False],
             seed=100 + seed)
         f.fit_dynesty(out_file='unused')
         lnz.append(saved['logz'])
@@ -151,12 +137,12 @@ def test_bma_mixture_weights_ignore_chain_length(tmp_path):
     for g, mu, n, lnz in (('a', 0.0, 4000, 0.0), ('b', 10.0, 1000, 0.0)):
         d = {'global_lnZ': lnz, 'global_lnZerr': 0.1, 'model_grid': g,
              'posterior_samples': {'teff': rng.normal(mu, 0.1, n)},
-             'provenance': {'ariadne_commit': 'x', 'sampler': {'nruns': 4}}}
+             'provenance': {'ariadne_commit': 'x', 'sampler': {'nlive': 2000}}}
         p = tmp_path / f'{g}_out.pkl'
         pickle.dump(d, open(p, 'wb'))
         outs.append(str(p))
     avg = Fitter.bayesian_model_average(outs, ['a', 'b'], False, 20000)
     frac_b = np.mean(avg['weighted_samples']['teff'] > 5.0)
     assert frac_b == pytest.approx(0.5, abs=0.03)
-    assert avg['provenance']['per_grid']['a']['sampler']['nruns'] == 4
+    assert avg['provenance']['per_grid']['a']['sampler']['nlive'] == 2000
     assert avg['provenance']['ariadne_commit'] == git_commit()
