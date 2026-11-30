@@ -71,7 +71,7 @@ All required dependencies are automatically installed via pip. The main packages
 - termcolor (<https://pypi.org/project/termcolor/>)
 - extinction (<https://extinction.readthedocs.io/en/latest/>)
 - pyphot (<http://mfouesneau.github.io/docs/pyphot/>)
-- dustmaps (<https://dustmaps.readthedocs.io/en/latest/>) [**NEEDS CONFIGURING AND DOWNLOADING OF DUSTMAPS**]
+- dustmaps (<https://dustmaps.readthedocs.io/en/latest/>) (map files are downloaded on first use, see below)
 - dynesty (<https://dynesty.readthedocs.io/en/latest/>)
 - isochrones (<https://isochrones.readthedocs.io/en/latest/>) [**NEEDS EXTRA SETUP WITH `nosetests isochrones`**]
 
@@ -79,19 +79,23 @@ All required dependencies are automatically installed via pip. The main packages
 
 #### dustmaps Configuration
 
-After installing ARIADNE, you must download and configure dustmaps:
+ARIADNE downloads the dust map it needs on first use and checks each file's
+MD5 sum (`astroARIADNE/dustdata.py`). SFD'98 comes from the
+[sfddata](https://github.com/kbarbary/sfddata) mirror, with the Harvard
+Dataverse as fallback; the other maps come from the Dataverse or the Planck
+Legacy Archive. `dustmaps.sfd.fetch()` itself no longer works: the Dataverse
+answers its HTTP client with 403.
 
-```python
-# Download SFD dust map
-import dustmaps.sfd
-dustmaps.sfd.fetch()
+The files go to `$ARIADNE_DUSTMAPS_DIR`, or to the directory in your
+dustmaps configuration file if you have one, or to
+`~/.cache/ariadne/dustmaps`. On a machine without internet access, put the
+files there yourself (the error names each file, its path and MD5 sum), or
+pre-fetch them:
 
-# Download Bayestar dust map
-import dustmaps.bayestar
-dustmaps.bayestar.fetch()
+```bash
+python -m astroARIADNE.dustdata SFD
+python -m astroARIADNE.dustdata Bayestar
 ```
-
-See the [dustmaps documentation](https://dustmaps.readthedocs.io/en/latest/) for other available dust maps.
 
 #### isochrones Setup
 
