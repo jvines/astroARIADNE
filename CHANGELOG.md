@@ -131,6 +131,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   See docs/irx.md, "Error budget".
 
 ### Fixed
+- **Dust maps download on a new machine.** `dustmaps.sfd.fetch()` (and the
+  other Dataverse fetches) get HTTP 403, because the Harvard Dataverse
+  refuses python-requests clients, so a Star without `Av` failed on any
+  machine without the map. `astroARIADNE.dustdata` holds each map file's MD5
+  and its sources: SFD'98 from the sfddata mirror with the Dataverse
+  file-access URL as fallback, Lenz and Bayestar from the Dataverse, Planck
+  from the Planck Legacy Archive. `Star.dustmaps` and the librarian ensure
+  the map before querying it. Files go to `$ARIADNE_DUSTMAPS_DIR`, else the
+  directory of an existing dustmaps configuration, else
+  `~/.cache/ariadne/dustmaps`; when every source fails the error names the
+  file, its MD5 and `ARIADNE_DUSTMAPS_DIR`.
 - **SPHEREx VARIANCE plane read from the wrong bytes in all but the first
   exposure of a layout variant.** The tile-compressed FLAGS heap varies in
   size per file (three D3 files of one l2b-v27 variant put VARIANCE at

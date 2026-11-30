@@ -15,6 +15,8 @@ from dustmaps.lenz2017 import Lenz2017Query
 from dustmaps.bayestar import BayestarQuery
 from termcolor import colored
 
+from .dustdata import ensure_dustmap
+
 from scipy.constants import h as _h, c as _c, k as _k
 from scipy.io import netcdf_file
 
@@ -50,6 +52,12 @@ def extract_from_lib(lib):
         lib.temp, lib.temp_e,
         lib.lum, lib.lum_e
     ]
+
+
+def _ensured(name, query_cls):
+    """``query_cls()`` once dust map ``name``'s files are in place."""
+    ensure_dustmap(name)
+    return query_cls()
 
 
 class Star:
@@ -147,12 +155,14 @@ class Star:
 
     colors = colors
 
+    # Each entry builds its dustmaps query after making the map's files
+    # present and MD5-verified (astroARIADNE.dustdata; $ARIADNE_DUSTMAPS_DIR).
     dustmaps = {
-        'SFD': SFDQuery,
-        'Lenz': Lenz2017Query,
-        'Planck13': PlanckQuery,
-        'Planck16': PlanckGNILCQuery,
-        'Bayestar': BayestarQuery,
+        'SFD': lambda: _ensured('SFD', SFDQuery),
+        'Lenz': lambda: _ensured('Lenz', Lenz2017Query),
+        'Planck13': lambda: _ensured('Planck13', PlanckQuery),
+        'Planck16': lambda: _ensured('Planck16', PlanckGNILCQuery),
+        'Bayestar': lambda: _ensured('Bayestar', BayestarQuery),
     }
 
     def __init__(self, starname, ra, dec, g_id=None,
