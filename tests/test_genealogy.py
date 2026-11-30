@@ -75,3 +75,48 @@ def test_error_helper_and_fallback():
     assert genealogy_logz_err(r, None, 5, 0.123) == (0.123, 'skilling')
     assert genealogy_logz_err(r, lambda res: np.zeros(3, int), 5, 0.123) == (
         0.123, 'skilling')
+
+
+def _mode(x):
+    return (np.asarray(x).mean(axis=-1) > 0.5).astype(int)
+
+
+def _mode_agreement(r, parent):
+    """Share of late children in the same mode as the recorded parent. The
+    modes stop exchanging points early, so a correct genealogy agrees
+    almost always and a shuffled one about half the time."""
+    sit = np.asarray(r.samples_it)
+    kids = np.flatnonzero((parent >= 0) & (r.logl > np.quantile(r.logl, 0.5)))
+    m = _mode(r.samples)
+    return np.mean(m[kids] == m[parent[kids]]), kids.size
+
+
+def test_genealogy_under_a_proposal_pool():
+    """With pool= and queue_size > 1 dynesty proposes a whole queue, evolves
+    it in parallel and consumes it in order; every replacement still gets
+    its own parent."""
+    import multiprocessing as mp
+    with mp.get_context('fork').Pool(3) as pool:
+        s = dynesty.NestedSampler(_two_modes, _unit, D, nlive=100,
+                                  bound='multi', sample='rwalk',
+                                  pool=pool, queue_size=3,
+                                  rstate=np.random.default_rng(4))
+        parent_of = record_dynesty_genealogy(s)
+        s.run_nested(dlogz=0.01, print_progress=False)
+    r = s.results
+    parent = parent_of(r)
+    assert np.sum(parent >= 0) == r.niter
+    sit = np.asarray(r.samples_it)
+    kids = parent >= 0
+    assert np.all(sit[parent[kids]] < sit[kids])
+    agree, n = _mode_agreement(r, parent)
+    assert n > 100 and agree > 0.98
+    shuffled = parent.copy()
+    shuffled[kids] = np.random.default_rng(0).permutation(parent[kids])
+    assert _mode_agreement(r, shuffled)[0] < 0.8
+    err, method = genealogy_logz_err(r, parent_of, 3, 0.01)
+    assert method == 'genealogy_bootstrap' and np.isfinite(err) and err > 0
+
+
+def _unit(u):
+    return u
