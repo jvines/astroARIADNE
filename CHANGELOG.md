@@ -17,6 +17,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ln_finite_fraction(_err)`; static sampler).
 
 ### Changed
+- **Gaia queries move from DR3 to DR4 (default).** `Librarian` and `Star` take
+  `release="DR4"` (default) or `"DR3"` (the previous behaviour, unchanged), plus
+  `gaia_id_release` / `g_id_release` for an id of the other release. DR4 comes
+  from the ESA TAP only (VizieR has no DR4 yet): the main row COALESCEs the
+  NSS tables (DR4 nulls parallax/pm/RUWE in `gaia_source` for NSS-solved
+  sources), FLAME from `gaiadr4.ap_xp`, parallax minus `tentative_parallax_bias`
+  (no Lindegren+21 on DR4), G +0.0036 / BP +0.0060 mag to the v3.5 system, and
+  contamination cones on `gaiadr4.gaia_source`. A failed DR4 query raises
+  `GaiaQueryError`; it never falls back to DR3. The best_neighbour
+  cross-matches, Bailer-Jones distances, XP and spectroscopic catalogues are
+  DR3-keyed; the DR3 id comes from `gaiadr4.dr3_neighbourhood` (probable match,
+  else identical id, else those lookups are skipped with a warning). DR4 has no
+  `astrometric_excess_noise_sig`; `non_single_star` is 1 for NSS-solved
+  sources. The release is recorded (`Librarian.gaia_release`, `Star.gaia_release`,
+  saved with the star). `Star(g_id=...)` now means a DR4 id unless
+  `g_id_release="DR3"` or `release="DR3"` is given.
 - **One dynesty run per grid, with an honest ln Z error.** ln Z is the run's
   own; there is no number-of-runs setting. Two effects made a single run's
   ln Z scatter between seeds by 1.3-2.4x its quoted error on ARIADNE II M
