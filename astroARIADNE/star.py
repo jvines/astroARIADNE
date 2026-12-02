@@ -20,6 +20,7 @@ from .config import (gridsdir, filter_names, colors, iso_mask, iso_bands,
                      irx_bands)
 from .isochrone import estimate
 from .librarian import Librarian
+from .librarian._gaia_release import check_release as _check_release
 from .librarian._adapter import adapt_librarian
 from .error import StarWarning, InputError
 from .phot_utils import *
@@ -60,7 +61,8 @@ class Star:
     dec: float
         DEC coordinate of the object in degrees.
     g_id: int, optional
-        The Gaia DR2 identifier.
+        The Gaia source_id (of ``release``; of ``g_id_release`` when that is
+        given, in which case it is mapped through ``dr3_neighbourhood``).
     plx: float, optional
         The parallax of the star in case no internet connection is available
         or if no parallax can be found on Gaia DR2.
@@ -112,6 +114,11 @@ class Star:
     contamination_flag, contamination_exclude: float, optional
         Fractional contaminating flux above which a band is flagged /
         excluded (defaults 0.01 / 0.05).
+    release: {"DR4", "DR3"}, optional
+        Gaia data release the archival astrometry and photometry are read
+        from (default "DR4"; "DR3" keeps the VizieR/Lindegren+21 path).
+    g_id_release: {"DR3", "DR4"}, optional
+        Release of ``g_id`` when it differs from ``release``.
 
     Attributes
     ----------
@@ -156,8 +163,10 @@ class Star:
                  offline=False, mag_dict=None, verbose=True, ignore=None,
                  dustmap='SFD',
                  contamination_qc=True, contamination_flag=None,
-                 contamination_exclude=None, mag_system=None):
+                 contamination_exclude=None, mag_system=None,
+                 release="DR4", g_id_release=None):
         """See class docstring."""
+        self.gaia_release = _check_release(release)
         # MISC
         self.verbose = verbose
         self.offline = offline
@@ -192,6 +201,7 @@ class Star:
         self.get_logg = False  # This is set to True after self.estimate_logg
 
         self.g_id = g_id
+        self.g_id_dr3 = g_id if self.gaia_release == "DR3" else None
         self.contamination = {}
         self.xmatch_flags = {}
 
@@ -214,10 +224,13 @@ class Star:
                 if contamination_exclude is not None:
                     contam_kw["contamination_exclude"] = contamination_exclude
                 lib = Librarian(self.ra, self.dec, gaia_id=self.g_id,
+                                release=self.gaia_release,
+                                gaia_id_release=g_id_release,
                                 ignore=ignore_arg, verbose=self.verbose,
                                 **contam_kw)
                 adapted = adapt_librarian(lib)
                 self.g_id = adapted.g_id
+                self.g_id_dr3 = adapted.g_id_dr3
                 self.tic = adapted.tic
                 self.kic = adapted.kic
                 # Store spectroscopic parameters for use in priors
