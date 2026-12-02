@@ -258,7 +258,7 @@ from astroARIADNE.star import Star
 After importing, a star has to be defined.
 
 Stars are defined in **ARIADNE** by their RA and DEC in degrees, a name, and
-optionally the Gaia DR3 source id, for example:
+optionally the Gaia source id (of the data release in use, DR4 by default), for example:
 
 ```python
 starname = 'WASP-19'
@@ -272,6 +272,14 @@ The starname is used purely for user identification later on, and the
 `gaia_id` is provided to make sure the automatic photometry retrieval collects
 the correct magnitudes, otherwise **ARIADNE** will try and get the `gaia_id` by
 itself using a cone search centered around the RA and DEC.
+
+**Gaia release.** Archival astrometry and photometry are read from Gaia DR4 by
+default (`release="DR4"`, ESA TAP). DR4 parallaxes are corrected with the
+archive's per-source `tentative_parallax_bias` and its G/BP magnitudes are put
+on the v3.5 system (+0.0036, +0.0060 mag). Pass `release="DR3"` for the
+previous VizieR/Lindegren+21 behaviour. A DR3 id with `release="DR4"` is
+mapped through `gaiadr4.dr3_neighbourhood` (`g_id_release="DR3"`). The
+survey cross-matches stay on the DR3 id (that is where Gaia publishes them).
 
 Executing the previous block will start the photometry and stellar parameter
 retrieval routine. **ARIADNE** will query Gaia DR2 for an estimate on the
