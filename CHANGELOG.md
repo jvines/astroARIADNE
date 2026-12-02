@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-02
+
 ### Changed
 - **Gaia queries move from DR3 to DR4 (default).** `Librarian` and `Star` take
   `release="DR4"` (default) or `"DR3"` (the previous behaviour, unchanged), plus

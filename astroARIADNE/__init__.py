@@ -12,7 +12,7 @@ try:
     from importlib.metadata import version
     __version__ = version('astroARIADNE')
 except Exception:
-    __version__ = "1.6.0"
+    __version__ = "1.7.0"
 
 from .fitter import Fitter
 from .star import Star
