@@ -1,6 +1,8 @@
 """Librarian — automated photometry and astrometry retrieval.
 
-Queries Gaia DR3 best_neighbour tables for catalog crossmatching,
+Gaia DR4 (default; DR3 selectable with ``release="DR3"``) supplies astrometry
+and photometry from the ESA TAP. Catalogue crossmatching uses the Gaia DR3
+best_neighbour tables (DR4 ids are mapped through ``dr3_neighbourhood``),
 with VizieR XMatch fallback when Gaia TAP is unavailable.
 Uses pyphot filter names internally (ARIADNE-compatible).
 
@@ -29,6 +31,7 @@ from astroquery.xmatch import XMatch
 from regions import CircleSkyRegion
 
 from . import _cds
+from . import _gaia_release as _rel
 from ._contamination import (
     CONTAMINATION_EXCLUDE,
     CONTAMINATION_FLAG,
@@ -106,7 +109,7 @@ def _mirror_empty(res):
 
 
 class GaiaQueryError(RuntimeError):
-    """The core Gaia DR3 astrometry query failed (timeout/throttle), as distinct
+    """The core Gaia (DR3 or DR4) astrometry query failed (timeout/throttle), as distinct
     from a genuinely missing source. The librarian raises this instead of
     silently returning a distanceless star -- a throttled anonymous query drops
     the parallax, which downstream looks like (and corrupts the fit as) a
@@ -400,8 +403,16 @@ def _gaia_mag_err(flux_over_error, zp_err):
     return float(np.hypot(2.5 / np.log(10) / flux_over_error, zp_err))
 
 
-def _vizier_gaia_main(g):
-    """gaiadr3.gaia_source row -> I/355/gaiadr3 column names."""
+def _vizier_gaia_main(g, release="DR3"):
+    """gaia_source row -> I/355/gaiadr3 column names.
+
+    DR4 rows get the v3.5 photometric offsets (``_gaia_release.DR4_PHOT_OFFSET``)
+    and carry ``tentative_parallax_bias`` / ``astrometry_origin`` through. The
+    zero-point uncertainty terms below are DR3's (Riello+21); DR4 publishes
+    none, so they stay as the error floor. The DR3-only photometric
+    corrections (G < 8 saturation, 2/6-parameter G) are not applied by the
+    librarian for either release, and are not defined for DR4.
+    """
     out = {
         "Source": g.get("source_id"),
         "RA_ICRS": g.get("ra"), "DE_ICRS": g.get("dec"),
@@ -410,14 +421,21 @@ def _vizier_gaia_main(g):
         "RUWE": g.get("ruwe"),
     }
     for band, col in (("G", "g"), ("BP", "bp"), ("RP", "rp")):
-        out[f"{band}mag"] = g.get(f"phot_{col}_mean_mag")
+        mag = g.get(f"phot_{col}_mean_mag")
+        if release == "DR4" and mag is not None:
+            mag = _rel.dr4_mag(band, mag)
+        out[f"{band}mag"] = mag
         out[f"e_{band}mag"] = _gaia_mag_err(
             g.get(f"phot_{col}_mean_flux_over_error"), _GAIA_ZP_ERR[band])
+    if release == "DR4":
+        out["tentative_parallax_bias"] = g.get("tentative_parallax_bias")
+        out["astrometry_origin"] = g.get("astrometry_origin")
+        out["ref_epoch"] = g.get("ref_epoch")
     return out
 
 
 def _vizier_gaia_flame(ap):
-    """gaiadr3.astrophysical_parameters row -> I/355/paramp FLAME names."""
+    """astrophysical_parameters / ap_xp row -> I/355/paramp FLAME names."""
     out = {}
     for name, col in (("Rad", "radius_flame"), ("Lum", "lum_flame"),
                       ("Mass", "mass_flame"), ("Age", "age_flame")):
@@ -433,25 +451,79 @@ def _vizier_bailer_jones(d):
             "B_rgeo": d.get("r_hi_geo")}
 
 
-def _esa_gaia_main(source_id):
-    """Gaia DR3 source row from ESA, VizieR-named. None on failure, {} if absent."""
-    g = _esa_first_row(
-        "SELECT source_id, ra, dec, pmra, pmdec, parallax, parallax_error, "
-        "ruwe, phot_g_mean_mag, phot_g_mean_flux_over_error, "
-        "phot_bp_mean_mag, phot_bp_mean_flux_over_error, "
-        "phot_rp_mean_mag, phot_rp_mean_flux_over_error "
-        f"FROM gaiadr3.gaia_source WHERE source_id = {int(source_id)}")
-    return _vizier_gaia_main(g) if g else g
+def _esa_gaia_main(source_id, release="DR3"):
+    """Gaia source row from ESA, VizieR-named. None on failure, {} if absent."""
+    if release == "DR4":
+        g = _esa_first_row(_rel.dr4_main_adql(source_id))
+    else:
+        g = _esa_first_row(
+            "SELECT source_id, ra, dec, pmra, pmdec, parallax, parallax_error, "
+            "ruwe, phot_g_mean_mag, phot_g_mean_flux_over_error, "
+            "phot_bp_mean_mag, phot_bp_mean_flux_over_error, "
+            "phot_rp_mean_mag, phot_rp_mean_flux_over_error "
+            f"FROM gaiadr3.gaia_source WHERE source_id = {int(source_id)}")
+    return _vizier_gaia_main(g, release) if g else g
 
 
-def _esa_gaia_flame(source_id):
+def _esa_gaia_flame(source_id, release="DR3"):
     """FLAME row from ESA, VizieR-named. None on failure, {} if absent."""
-    cols = ", ".join(f"{c}, {c}_lower, {c}_upper" for c in
-                     ("radius_flame", "lum_flame", "mass_flame", "age_flame"))
-    ap = _esa_first_row(
-        f"SELECT {cols} FROM gaiadr3.astrophysical_parameters "
-        f"WHERE source_id = {int(source_id)}")
+    if release == "DR4":
+        ap = _esa_first_row(_rel.dr4_flame_adql(source_id))
+    else:
+        cols = ", ".join(f"{c}, {c}_lower, {c}_upper" for c in
+                         ("radius_flame", "lum_flame", "mass_flame",
+                          "age_flame"))
+        ap = _esa_first_row(
+            f"SELECT {cols} FROM gaiadr3.astrophysical_parameters "
+            f"WHERE source_id = {int(source_id)}")
     return _vizier_gaia_flame(ap) if ap else ap
+
+
+def _esa_dr3_neighbourhood(adql):
+    """Rows of a ``gaiadr4.dr3_neighbourhood`` query as dicts (all rows).
+
+    None when the archive failed, [] when no row matched.
+    """
+    _maybe_login_gaia()
+    res = _tap_query(Gaia, adql, host=_ESA_HOST)
+    if res is None:
+        return None
+    return [{c.lower(): (None if ma.is_masked(r[c]) else r[c])
+             for c in res.colnames} for r in res]
+
+
+def dr3_id_for_dr4(dr4_id):
+    """DR3 source_id of a DR4 source (``_gaia_release.select_dr3_id`` rule).
+
+    None when there is no DR3 counterpart (warns) or the archive failed.
+    """
+    rows = _esa_dr3_neighbourhood(_rel.dr3_of_dr4_adql(dr4_id))
+    if rows is None:
+        logger.warning("dr3_neighbourhood query for Gaia DR4 %s failed; "
+                       "DR3-keyed lookups are skipped", dr4_id)
+        _note_query_failure()
+        return None
+    sid = _rel.select_dr3_id(rows, dr4_id)
+    if sid is None:
+        logger.warning("Gaia DR4 %s has no DR3 counterpart in "
+                       "dr3_neighbourhood; DR3-keyed lookups (cross-matches, "
+                       "Bailer-Jones, spectroscopic catalogues) are skipped",
+                       dr4_id)
+    return sid
+
+
+def dr4_id_for_dr3(dr3_id):
+    """DR4 source_id of a DR3 source, by the same rule. None if unmapped."""
+    rows = _esa_dr3_neighbourhood(_rel.dr4_of_dr3_adql(dr3_id))
+    if rows is None:
+        logger.warning("dr3_neighbourhood query for Gaia DR3 %s failed", dr3_id)
+        _note_query_failure()
+        return None
+    sid = _rel.select_dr4_id(rows, dr3_id)
+    if sid is None:
+        logger.warning("Gaia DR3 %s has no DR4 counterpart in "
+                       "dr3_neighbourhood", dr3_id)
+    return sid
 
 
 def _esa_bailer_jones(source_id):
@@ -481,17 +553,32 @@ def _nearest_source_id(tbl, coord):
     return int(tbl["Source"][int(np.argmin(sep))])
 
 
-def _resolve_gaia_source(ra, dec, radius):
-    """Nearest Gaia DR3 source_id to (ra, dec) [deg] within ``radius``.
+def _resolve_gaia_source(ra, dec, radius, release="DR3"):
+    """Nearest Gaia source_id of ``release`` to (ra, dec) [deg] within ``radius``.
 
-    The single resolver every caller shares. VizieR (``I/355/gaiadr3``, which
-    honours the CDS mirrors and breaker) is asked first, as every other Gaia
-    read does; the ESA archive answers only when VizieR failed or gave an
-    answer that cannot be trusted (an empty one from a mirror while CDS is
-    down). Returns None when the position has no Gaia source. Raises
-    ``GaiaQueryError`` when every service failed, so "service down" is never
-    mistaken for "no source here".
+    The single resolver every caller shares. For DR3, VizieR
+    (``I/355/gaiadr3``, which honours the CDS mirrors and breaker) is asked
+    first, as every other Gaia read does; the ESA archive answers only when
+    VizieR failed or gave an answer that cannot be trusted (an empty one from
+    a mirror while CDS is down). DR4 has no VizieR catalogue yet: the ESA
+    archive (``gaiadr4.gaia_source``) is the only route. Returns None when the
+    position has no Gaia source. Raises ``GaiaQueryError`` when every service
+    failed, so "service down" is never mistaken for "no source here".
     """
+    if release == "DR4":
+        radius_deg = float(radius.to(u.deg).value)
+        row = _esa_first_row(_rel.cone_resolve_adql(ra, dec, radius_deg, "DR4"))
+        if row is None:
+            raise GaiaQueryError(
+                f"Gaia DR4 source resolution at ({ra:.6f}, {dec:.6f}) failed "
+                "on the ESA archive (service down or throttled), not an empty "
+                "field. Retry later or set GAIA_CREDS.")
+        if not row:
+            logger.warning("No Gaia DR4 source within search radius")
+            return None
+        sid = int(row["source_id"])
+        logger.info("Resolved Gaia DR4 ID: %d (ESA)", sid)
+        return sid
     coord = SkyCoord(ra * u.deg, dec * u.deg)
     cats = _with_timeout(
         Vizier.query_region, coord, radius=radius, catalog="I/355/gaiadr3",
@@ -780,8 +867,10 @@ _FAR_IR_CATALOGS = {
 
 # ── Constants ────────────────────────────────────────────────────
 
-_PLX_ZEROPOINT = 0.037  # Lindegren+21 parallax zero-point (mas)
-_PLX_SYS_ERR = 0.02  # systematic floor (mas), added in quadrature
+_PLX_ZEROPOINT = 0.037  # Lindegren+21 parallax zero-point (mas); DR3 only
+# Systematic floor (mas), added in quadrature to both releases (DR4 publishes
+# no systematic floor of its own).
+_PLX_SYS_ERR = 0.02
 # RUWE (Renormalised Unit Weight Error) above which the Gaia single-star
 # astrometric solution is considered a poor fit -- the community-standard
 # unresolved-binary / perturbed-astrometry flag (Lindegren 2018). Above it the
@@ -807,7 +896,17 @@ class Librarian(ContaminationMixin):
     ra, dec : float
         Right ascension and declination in degrees.
     gaia_id : int, optional
-        Gaia DR3 source_id (skips cone search if provided).
+        Gaia source_id of ``release`` (skips cone search if provided).
+    release : {"DR4", "DR3"}
+        Gaia data release (default "DR4"). DR4 is read from the ESA TAP only
+        (parallax corrected with the archive's ``tentative_parallax_bias``,
+        photometry moved to the v3.5 system); DR3 keeps the VizieR/Lindegren+21
+        path. Crossmatches, Bailer-Jones distances and spectroscopic
+        catalogues are keyed on the DR3 id, which DR4 maps through
+        ``gaiadr4.dr3_neighbourhood``.
+    gaia_id_release : {"DR3", "DR4"}, optional
+        Release ``gaia_id`` belongs to when it differs from ``release`` (a DR3
+        id with ``release="DR4"`` is mapped through ``dr3_neighbourhood``).
     radius : float
         Search radius in arcseconds (default 3).
     ignore : sequence of str
@@ -826,12 +925,20 @@ class Librarian(ContaminationMixin):
         removed from the fit (defaults 0.01 / 0.05; see ``_contamination``).
     """
 
+    # Class-level defaults for instances built without __init__ (tests, cache
+    # restores): the DR3 behaviour that predates the DR4 switch.
+    _release = "DR3"
+    _gaia_dr3_id = None
+    _gaia_id_release = None
+
     def __init__(
         self,
         ra: float,
         dec: float,
         *,
         gaia_id: int | None = None,
+        release: str = _rel.DEFAULT_RELEASE,
+        gaia_id_release: str | None = None,
         radius: float = 3.0,
         ignore: Sequence[str] = (),
         verbose: bool = True,
@@ -844,6 +951,10 @@ class Librarian(ContaminationMixin):
         contamination_flag: float = CONTAMINATION_FLAG,
         contamination_exclude: float = CONTAMINATION_EXCLUDE,
     ):
+        self._release = _rel.check_release(release)
+        self._gaia_id_release = (None if gaia_id_release is None
+                                 else _rel.check_release(gaia_id_release))
+        self._gaia_dr3_id: int | None = None
         self.ra = ra
         self.dec = dec
         self._search_radius = radius * u.arcsec
@@ -881,7 +992,7 @@ class Librarian(ContaminationMixin):
         self._pmdec: float | None = None
         self._gaia_ra: float | None = None
         self._gaia_dec: float | None = None
-        self._gaia_ref_epoch: float = 2016.0
+        self._gaia_ref_epoch: float = _rel.REF_EPOCH[self._release]
         self._teff: float | None = None
         self._teff_e: float | None = None
         self._radius_flame: float | None = None
@@ -946,7 +1057,7 @@ class Librarian(ContaminationMixin):
 
     # Everything the query sequence mutates; symmetric save/restore.
     _CACHE_FIELDS = (
-        '_magnitudes', '_gaia_id', '_ids', '_parallax', '_parallax_e',
+        '_magnitudes', '_gaia_id', '_gaia_dr3_id', '_release', '_ids', '_parallax', '_parallax_e',
         '_pmra', '_pmdec', '_gaia_ra', '_gaia_dec', '_gaia_ref_epoch',
         '_teff', '_teff_e', '_radius_flame', '_radius_flame_e',
         '_luminosity', '_luminosity_e', '_mass', '_mass_e', '_age', '_age_e',
@@ -980,6 +1091,7 @@ class Librarian(ContaminationMixin):
     def _result_cache_path(self):
         import hashlib
         key = repr((round(self.ra, 6), round(self.dec, 6), self._gaia_id,
+                    self._release, self._gaia_id_release,
                     tuple(sorted(self._ignore)), self._feh_source,
                     self._hypatia_statistic, self._hypatia_uncertainty,
                     self._hypatia_solarnorm, self._feh_floor,
@@ -1015,102 +1127,184 @@ class Librarian(ContaminationMixin):
     # ── Gaia ID resolution ───────────────────────────────────────
 
     def _resolve_gaia_id(self):
-        """Find the Gaia DR3 source_id of the nearest source if not provided.
+        """Find the Gaia source_id of the nearest source if not provided.
 
-        Goes through ``_resolve_gaia_source`` (VizieR first, ESA as the
-        fallback). Raises ``GaiaQueryError`` when both services failed; a
-        position with no Gaia source leaves ``_gaia_id`` as None.
+        DR3 goes through ``_resolve_gaia_source`` (VizieR first, ESA as the
+        fallback); DR4 asks the ESA archive. Raises ``GaiaQueryError`` when
+        every service failed; a position with no Gaia source leaves
+        ``_gaia_id`` as None. A given id of the other release is mapped
+        through ``gaiadr4.dr3_neighbourhood`` (an unmapped one is dropped with
+        a warning and the cone resolver takes over). Also fills the DR3 id
+        that DR3-keyed lookups use.
         """
-        if self._gaia_id is not None:
+        rel = self._release
+        if self._gaia_id is not None \
+                and (self._gaia_id_release or rel) != rel:
+            given = self._gaia_id
+            if rel == "DR4":
+                self._gaia_id = dr4_id_for_dr3(given)
+                if self._gaia_id is not None:
+                    self._gaia_dr3_id = int(given)
+            else:
+                self._gaia_id = dr3_id_for_dr4(given)
+            if self._gaia_id is None:
+                logger.warning("Gaia id %s of the other release could not be "
+                               "mapped to %s; resolving by position",
+                               given, rel)
+        if self._gaia_id is None:
+            self._gaia_id = _resolve_gaia_source(
+                self._coord.ra.deg, self._coord.dec.deg, self._search_radius,
+                release=rel)
+        self._resolve_dr3_id()
+
+    def _resolve_dr3_id(self):
+        """Set ``_gaia_dr3_id``: the id itself for DR3, the
+        ``dr3_neighbourhood`` mapping for DR4 (None when unmapped)."""
+        if self._gaia_id is None:
             return
-        self._gaia_id = _resolve_gaia_source(
-            self._coord.ra.deg, self._coord.dec.deg, self._search_radius)
+        if self._release == "DR3":
+            self._gaia_dr3_id = self._gaia_id
+        elif self._gaia_dr3_id is None:
+            self._gaia_dr3_id = dr3_id_for_dr4(self._gaia_id)
+
+    @property
+    def _dr3_id(self):
+        """DR3 source_id for the DR3-keyed lookups (best_neighbour tables,
+        Bailer-Jones, XP, spectroscopic catalogues); None if unmapped."""
+        return (self._gaia_id if self._release == "DR3"
+                else self._gaia_dr3_id)
 
     # ── Gaia stellar parameters ──────────────────────────────────
 
     def _query_gaia_params(self):
-        """Query Gaia DR3 for parallax, Teff, photometry, and FLAME params."""
+        """Query Gaia for parallax, Teff, photometry, and FLAME params."""
         if self._gaia_id is None:
             return
         _maybe_login_gaia()                          # opt-in (GAIA_CREDS)
+        dr4 = self._release == "DR4"
 
-        main_cats = _with_timeout(
-            Vizier.query_constraints,
-            catalog="I/355/gaiadr3", Source=str(self._gaia_id),
-        )
-        # Distinguish a FAILED query (None from _with_timeout: timeout/throttle)
-        # from a genuinely missing source (a valid, empty result). A failed or
-        # empty VizieR answer falls back to the ESA Gaia archive. If both fail
-        # the star must fail loudly -- silently continuing drops the parallax
-        # and yields a distanceless star that corrupts the fit. A legitimate
-        # 2-parameter source (no parallax) is NOT affected: its query succeeds,
-        # returns a row, and Plx is simply null below -> handled by norm-mode
-        # downstream.
-        if main_cats is not None and len(main_cats) and len(main_cats[0]):
-            main = main_cats[0][0]
-        else:
-            logger.warning("VizieR Gaia DR3 query %s for %d; trying the ESA "
-                           "archive", "failed" if main_cats is None
-                           else "returned no row", self._gaia_id)
-            main = _esa_gaia_main(self._gaia_id)
-            if main is None and main_cats is None:
+        if dr4:
+            # DR4 has no VizieR catalogue: ESA only, and a failed query
+            # raises (never a silent DR3 substitute).
+            main = _esa_gaia_main(self._gaia_id, "DR4")
+            if main is None:
                 raise GaiaQueryError(
-                    f"Gaia DR3 query for source {self._gaia_id} failed on "
-                    "both VizieR and the ESA archive (timeout/throttle), not "
-                    "a missing source. Retry, lower the fetch concurrency, or "
-                    "authenticate (set GAIA_CREDS).")
+                    f"Gaia DR4 query for source {self._gaia_id} failed on the "
+                    "ESA archive (timeout/throttle), not a missing source. "
+                    "Retry, lower the fetch concurrency, or authenticate "
+                    "(set GAIA_CREDS).")
             if not main:
-                logger.warning("Gaia DR3 source %d not found", self._gaia_id)
+                logger.warning("Gaia DR4 source %d not found", self._gaia_id)
                 return
+        else:
+            main_cats = _with_timeout(
+                Vizier.query_constraints,
+                catalog="I/355/gaiadr3", Source=str(self._gaia_id),
+            )
+            # Distinguish a FAILED query (None from _with_timeout:
+            # timeout/throttle) from a genuinely missing source (a valid,
+            # empty result). A failed or empty VizieR answer falls back to the
+            # ESA Gaia archive. If both fail the star must fail loudly --
+            # silently continuing drops the parallax and yields a distanceless
+            # star that corrupts the fit. A legitimate 2-parameter source (no
+            # parallax) is NOT affected: its query succeeds, returns a row, and
+            # Plx is simply null below -> handled by norm-mode downstream.
+            if main_cats is not None and len(main_cats) and len(main_cats[0]):
+                main = main_cats[0][0]
+            else:
+                logger.warning("VizieR Gaia DR3 query %s for %d; trying the "
+                               "ESA archive", "failed" if main_cats is None
+                               else "returned no row", self._gaia_id)
+                main = _esa_gaia_main(self._gaia_id, "DR3")
+                if main is None and main_cats is None:
+                    raise GaiaQueryError(
+                        f"Gaia DR3 query for source {self._gaia_id} failed on "
+                        "both VizieR and the ESA archive (timeout/throttle), "
+                        "not a missing source. Retry, lower the fetch "
+                        "concurrency, or authenticate (set GAIA_CREDS).")
+                if not main:
+                    logger.warning("Gaia DR3 source %d not found",
+                                   self._gaia_id)
+                    return
 
         # Proper motion + Gaia position, for PM-propagated cone fallbacks.
         self._pmra = _col(main, "pmRA")     # mas/yr, already *cos(dec)
         self._pmdec = _col(main, "pmDE")
         self._gaia_ra = _col(main, "RA_ICRS")
         self._gaia_dec = _col(main, "DE_ICRS")
+        if dr4:
+            ep = _col(main, "ref_epoch")
+            self._gaia_ref_epoch = (float(ep) if ep is not None
+                                    else _rel.REF_EPOCH["DR4"])
 
         # FLAME astrophysical parameters table
-        ap_cats = _with_timeout(
-            Vizier.query_constraints,
-            catalog="I/355/paramp", Source=str(self._gaia_id),
-        )
-        if ap_cats is None or _mirror_empty(ap_cats):
-            ap = _esa_gaia_flame(self._gaia_id) or None
+        if dr4:
+            ap = _esa_gaia_flame(self._gaia_id, "DR4") or None
         else:
-            ap = ap_cats[0][0] if len(ap_cats) and len(ap_cats[0]) else None
+            ap_cats = _with_timeout(
+                Vizier.query_constraints,
+                catalog="I/355/paramp", Source=str(self._gaia_id),
+            )
+            if ap_cats is None or _mirror_empty(ap_cats):
+                ap = _esa_gaia_flame(self._gaia_id) or None
+            else:
+                ap = ap_cats[0][0] if len(ap_cats) and len(ap_cats[0]) else None
 
-        # Parallax (Lindegren+21 correction)
+        # Parallax: DR3 gets the Lindegren+21 global offset; DR4 subtracts the
+        # archive's per-source tentative_parallax_bias (Lindegren+2026).
         plx = _col(main, "Plx")
         plx_e = _col(main, "e_Plx")
         if plx is not None:
-            self._parallax = float(plx) + _PLX_ZEROPOINT
+            if dr4:
+                bias = _col(main, "tentative_parallax_bias")
+                self._parallax, applied = _rel.dr4_corrected_parallax(
+                    plx, bias)
+                if not applied:
+                    logger.warning(
+                        "Gaia DR4 %s has no tentative_parallax_bias: the "
+                        "parallax is NOT corrected for the zero point",
+                        self._gaia_id)
+            else:
+                self._parallax = float(plx) + _PLX_ZEROPOINT
             if plx_e is not None:
                 self._parallax_e = np.sqrt(float(plx_e) ** 2 + _PLX_SYS_ERR**2)
 
-        # RUWE -- the Gaia astrometric-fit quality flag. Not carried by the
-        # VizieR I/355/gaiadr3 table, so read it straight from
-        # gaiadr3.gaia_source via the Gaia TAP. A high value is surfaced to the
-        # user in the parameter display (see _RUWE_BINARITY_THRESH): it almost
-        # always means an unresolved companion / perturbed astrometry, so the
-        # parallax (hence distance and radius) is unreliable. Sync then async,
-        # so a full ESA sync queue does not drop the flag.
-        # astrometric_excess_noise_sig and non_single_star come along: with
-        # RUWE they set the IRX companion prior.
-        ruwe_row = _esa_first_row(
-            "SELECT ruwe, astrometric_excess_noise_sig, non_single_star "
-            "FROM gaiadr3.gaia_source "
-            f"WHERE source_id = {int(self._gaia_id)}")
-        if ruwe_row:
-            for col, attr in (("ruwe", "_ruwe"),
-                              ("astrometric_excess_noise_sig", "_aen_sig"),
-                              ("non_single_star", "_nss")):
-                rv = ruwe_row.get(col)
-                try:
-                    if rv is not None and not np.ma.is_masked(rv) \
-                            and np.isfinite(float(rv)):
-                        setattr(self, attr, float(rv))
-                except (TypeError, ValueError):
-                    pass
+        if dr4:
+            # ruwe is in the main row (COALESCEd from the NSS tables);
+            # DR4 has no astrometric_excess_noise_sig, so it stays None. A
+            # source whose astrometry comes from an NSS solution is the
+            # DR4 analogue of DR3's non_single_star > 0.
+            rv = _col(main, "RUWE")
+            if rv is not None and np.isfinite(float(rv)):
+                self._ruwe = float(rv)
+            origin = _col(main, "astrometry_origin")
+            self._nss = float(str(origin) in _rel.NSS_ORIGINS) \
+                if origin is not None else None
+        else:
+            # RUWE -- the Gaia astrometric-fit quality flag. Not carried by the
+            # VizieR I/355/gaiadr3 table, so read it straight from
+            # gaiadr3.gaia_source via the Gaia TAP. A high value is surfaced to the
+            # user in the parameter display (see _RUWE_BINARITY_THRESH): it almost
+            # always means an unresolved companion / perturbed astrometry, so the
+            # parallax (hence distance and radius) is unreliable. Sync then async,
+            # so a full ESA sync queue does not drop the flag.
+            # astrometric_excess_noise_sig and non_single_star come along: with
+            # RUWE they set the IRX companion prior.
+            ruwe_row = _esa_first_row(
+                "SELECT ruwe, astrometric_excess_noise_sig, non_single_star "
+                "FROM gaiadr3.gaia_source "
+                f"WHERE source_id = {int(self._gaia_id)}")
+            if ruwe_row:
+                for col, attr in (("ruwe", "_ruwe"),
+                                  ("astrometric_excess_noise_sig", "_aen_sig"),
+                                  ("non_single_star", "_nss")):
+                    rv = ruwe_row.get(col)
+                    try:
+                        if rv is not None and not np.ma.is_masked(rv) \
+                                and np.isfinite(float(rv)):
+                            setattr(self, attr, float(rv))
+                    except (TypeError, ValueError):
+                        pass
 
         # Gaia GSP-Phot Teff is intentionally NOT extracted as a likelihood
         # prior. The photometric SED already constrains Teff via BC tables;
@@ -1180,11 +1374,20 @@ class Librarian(ContaminationMixin):
     # ── Gaia TAP crossmatch ──────────────────────────────────────
 
     def _query_crossmatches(self):
-        """Query Gaia DR3 best_neighbour tables for external catalog IDs."""
+        """Query Gaia DR3 best_neighbour tables for external catalog IDs.
+
+        The best_neighbour tables exist for DR3 only and are keyed on the DR3
+        id (``_dr3_id``; a DR4 source is mapped through dr3_neighbourhood).
+        """
         if self._gaia_id is None:
             return
 
         self._ids["Gaia"] = self._gaia_id
+        if self._dr3_id is None:
+            logger.warning("No DR3 id for Gaia %s %s: external cross-matches "
+                           "skipped", self._release, self._gaia_id)
+            _note_query_failure()
+            return
         # An archive already marked down goes straight to the XMatch/cone
         # fallback instead of paying one timeout per catalogue first.
         tap_down = _cds.breaker.is_down(_ESA_HOST)
@@ -1210,7 +1413,7 @@ class Librarian(ContaminationMixin):
             query = (
                 f"SELECT {xmatch_select(cat_name)} "
                 f"FROM gaiadr3.{cat_def.xmatch_table}_best_neighbour AS xmatch "
-                f"WHERE xmatch.source_id = {int(self._gaia_id)}"
+                f"WHERE xmatch.source_id = {int(self._dr3_id)}"
             )
 
             result = _tap_query(Gaia, query, host=_ESA_HOST)
@@ -1223,7 +1426,7 @@ class Librarian(ContaminationMixin):
                 self._note_crossmatch(cat_name, result)
             else:
                 self._ids[cat_name] = None
-                logger.info("No %s crossmatch for Gaia %d", cat_name, self._gaia_id)
+                logger.info("No %s crossmatch for Gaia %d", cat_name, self._dr3_id)
 
         if xmatch_needed:
             logger.warning(
@@ -1284,7 +1487,7 @@ class Librarian(ContaminationMixin):
                 xm.sort("angDist")
                 row = xm[0]
                 if "Source" in xm.colnames:
-                    src_mask = xm["Source"] == self._gaia_id
+                    src_mask = xm["Source"] == self._dr3_id
                     if src_mask.sum() > 0:
                         row = xm[src_mask][0]
 
@@ -1330,14 +1533,14 @@ class Librarian(ContaminationMixin):
 
     def _query_bailer_jones(self):
         """Query Bailer-Jones EDR3 geometric distance (ESA archive fallback)."""
-        if self._gaia_id is None:
+        if self._dr3_id is None:
             return
         res = _with_timeout(
             Vizier.query_constraints,
-            catalog="I/352/gedr3dis", Source=str(self._gaia_id),
+            catalog="I/352/gedr3dis", Source=str(self._dr3_id),
         )
         if res is None or _mirror_empty(res):
-            row = _esa_bailer_jones(self._gaia_id)
+            row = _esa_bailer_jones(self._dr3_id)
         else:
             row = res[0][0] if len(res) and len(res[0]) else None
         if not row:
@@ -1941,7 +2144,7 @@ class Librarian(ContaminationMixin):
             return
 
         result.sort("dstArcSec")
-        gaia_mask = result["GAIA"] == str(self._gaia_id)
+        gaia_mask = result["GAIA"] == str(self._dr3_id)
         matched = result[gaia_mask]
         if len(matched) == 0:
             return
@@ -1980,7 +2183,7 @@ class Librarian(ContaminationMixin):
             "FROM external.apassdr9 AS apass "
             "INNER JOIN gaiadr3.apassdr9_best_neighbour AS xmatch "
             "ON apass.recno = xmatch.original_ext_source_id "
-            f"WHERE xmatch.source_id = {int(self._gaia_id)}"
+            f"WHERE xmatch.source_id = {int(self._dr3_id)}"
         )
 
         result = _tap_query(Gaia, query, host=_ESA_HOST)
@@ -2049,7 +2252,7 @@ class Librarian(ContaminationMixin):
         try:
             if xm is not None and len(xm) > 0:
                 xm.sort("angDist")
-                src_mask = xm["Source"] == self._gaia_id
+                src_mask = xm["Source"] == self._dr3_id
                 if src_mask.sum() > 0:
                     row = xm[src_mask][0]
                     for band in _CATALOGS["GALEX"].bands:
@@ -2112,7 +2315,7 @@ class Librarian(ContaminationMixin):
                 return
 
             xm.sort("angDist")
-            src_mask = xm["Source"] == self._gaia_id
+            src_mask = xm["Source"] == self._dr3_id
             if src_mask.sum() == 0:
                 return
             row = xm[src_mask][0]
@@ -2175,7 +2378,7 @@ class Librarian(ContaminationMixin):
                     continue
 
                 xm.sort("angDist")
-                src_mask = xm["Source"] == self._gaia_id
+                src_mask = xm["Source"] == self._dr3_id
                 if src_mask.sum() == 0:
                     continue
                 row = xm[src_mask][0]
@@ -2323,7 +2526,7 @@ class Librarian(ContaminationMixin):
         next to an observed band of a different system.
         """
         from termcolor import colored
-        if self._gaia_id is None:
+        if self._dr3_id is None:
             return
         # Gaia photometry lives under the librarian-internal name (the
         # adapter renames to GaiaDR2v2_* later); check both defensively.
@@ -2344,12 +2547,12 @@ class Librarian(ContaminationMixin):
         ps = [PhotometricSystem.Stromgren_Std, PhotometricSystem.JKC_Std,
               PhotometricSystem.SDSS_Std, PhotometricSystem.PanSTARRS1_Std,
               PhotometricSystem.Sky_Mapper]      # QC-only (never filled)
-        df = _with_timeout(generate, [str(self._gaia_id)], kind='xp',
+        df = _with_timeout(generate, [str(self._dr3_id)], kind='xp',
                            photometric_system=ps, error_correction=True,
                            save_file=False)
         if df is None or not len(df):
             logger.info('no XP continuous spectrum for %s; gap-filling '
-                        'skipped', self._gaia_id)
+                        'skipped', self._dr3_id)
             return
         row = df.iloc[0]
 
@@ -2633,7 +2836,7 @@ class Librarian(ContaminationMixin):
         # quality record: method, predicted contamination, neighbours fitted.
         meta = {}
         lam, f, e = _spherex.extract_spectrum(
-            float(c.ra.deg), float(c.dec.deg), int(self._gaia_id),
+            float(c.ra.deg), float(c.dec.deg), int(self._dr3_id or self._gaia_id),
             ks=float(ks[0]), epoch=self._SPX_EPOCH, meta=meta,
             position=lambda ep: (self._propagated_coord(ep).ra.deg,
                                  self._propagated_coord(ep).dec.deg))
@@ -2727,7 +2930,7 @@ class Librarian(ContaminationMixin):
         """Query the Hypatia Catalog for [Fe/H] using the configured options."""
         from ._hypatia import query_hypatia_feh
         return query_hypatia_feh(
-            self._gaia_id, self._hypatia_names(),
+            self._dr3_id, self._hypatia_names(),
             statistic=self._hypatia_statistic,
             uncertainty=self._hypatia_uncertainty,
             solarnorm=self._hypatia_solarnorm,
@@ -2737,7 +2940,7 @@ class Librarian(ContaminationMixin):
     def _query_hypatia_star(self) -> dict | None:
         """Query the Hypatia star endpoint for Teff and logg."""
         from ._hypatia import query_hypatia_star
-        return query_hypatia_star(self._gaia_id, self._hypatia_names())
+        return query_hypatia_star(self._dr3_id, self._hypatia_names())
 
     def _query_apogee(self) -> dict | None:
         """Query APOGEE DR17 via VizieR (III/286/catalog) on the Gaia DR3 id.
@@ -2747,7 +2950,7 @@ class Librarian(ContaminationMixin):
         silently ignored (no such column), returning unfiltered rows. A star
         can have several ASPCAP entries; the highest SNR wins.
         """
-        if self._gaia_id is None:
+        if self._dr3_id is None:
             return None
 
         try:
@@ -2755,7 +2958,7 @@ class Librarian(ContaminationMixin):
                                    "e_[Fe/H]", "f_[Fe/H]", "SNR"])
             cat = _with_timeout(
                 viz.query_constraints,
-                catalog="III/286/catalog", GaiaEDR3=str(self._gaia_id),
+                catalog="III/286/catalog", GaiaEDR3=str(self._dr3_id),
             )
             if not cat or len(cat[0]) == 0:
                 return None
@@ -2810,7 +3013,7 @@ class Librarian(ContaminationMixin):
         The ``.../catalog`` subtable does not exist and ``Source=`` matches no
         column. Errors and flags are non-default columns and are requested.
         """
-        if self._gaia_id is None:
+        if self._dr3_id is None:
             return None
 
         try:
@@ -2818,7 +3021,7 @@ class Librarian(ContaminationMixin):
                                    "Flagsp", "q_[Fe/H]"])
             cat = _with_timeout(
                 viz.query_constraints,
-                catalog="J/MNRAS/506/150/stars", GaiaEDR3=str(self._gaia_id),
+                catalog="J/MNRAS/506/150/stars", GaiaEDR3=str(self._dr3_id),
             )
             if not cat or len(cat[0]) == 0:
                 return None
@@ -3092,7 +3295,9 @@ class Librarian(ContaminationMixin):
         # Stellar params — new color (matching ARIADNE's display_star_fin)
         c = random.choice(['red', 'green', 'blue', 'yellow', 'grey', 'magenta', 'cyan', 'white'])
         if self._gaia_id:
-            print(colored(f"{t3}Gaia DR3 ID : {self._gaia_id}", c))
+            print(colored(f"{t3}Gaia {self._release} ID : {self._gaia_id}", c))
+            if self._release == "DR4" and self._dr3_id != self._gaia_id:
+                print(colored(f"{t3}Gaia DR3 ID : {self._dr3_id}", c))
         if self._tic_id:
             print(colored(f"{t3}TIC : {self._tic_id}", c))
         if self._kic_id:
@@ -3133,7 +3338,8 @@ class Librarian(ContaminationMixin):
 
     @property
     def parallax(self) -> tuple[float, float] | None:
-        """(parallax_mas, error_mas) with Lindegren+21 correction."""
+        """(parallax_mas, error_mas), zero-point corrected: Lindegren+21 global
+        offset for DR3, the archive's tentative_parallax_bias for DR4."""
         if self._parallax is None:
             return None
         return (self._parallax, self._parallax_e)
@@ -3218,6 +3424,17 @@ class Librarian(ContaminationMixin):
     @property
     def gaia_id(self) -> int | None:
         return self._gaia_id
+
+    @property
+    def gaia_release(self) -> str:
+        """Gaia release ("DR3" or "DR4") the astrometry and photometry came from."""
+        return self._release
+
+    @property
+    def gaia_dr3_id(self) -> int | None:
+        """DR3 source_id (the id itself for DR3; the dr3_neighbourhood
+        mapping for DR4, None when unmapped)."""
+        return self._dr3_id
 
     @property
     def tic_id(self) -> int | None:

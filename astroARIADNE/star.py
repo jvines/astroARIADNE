@@ -28,6 +28,7 @@ try:
 except Exception:
     estimate = None
 from .librarian import Librarian
+from .librarian._gaia_release import check_release as _check_release
 from .librarian._adapter import adapt_librarian
 from .error import StarWarning, InputError
 from .phot_utils import *
@@ -74,7 +75,8 @@ class Star:
     dec: float
         DEC coordinate of the object in degrees.
     g_id: int, optional
-        The Gaia DR2 identifier.
+        The Gaia source_id (of ``release``; of ``g_id_release`` when that is
+        given, in which case it is mapped through ``dr3_neighbourhood``).
     plx: float, optional
         The parallax of the star in case no internet connection is available
         or if no parallax can be found on Gaia DR2.
@@ -104,6 +106,11 @@ class Star:
         those in the filter_names attribute) and with a tuple containing the
         magnitude and error for that filter as the value. Provide in case no
         internet connection is available.
+    release: {"DR4", "DR3"}, optional
+        Gaia data release the archival astrometry and photometry are read
+        from (default "DR4"; "DR3" keeps the VizieR/Lindegren+21 path).
+    g_id_release: {"DR3", "DR4"}, optional
+        Release of ``g_id`` when it differs from ``release``.
     mag_system: dictionary, optional
         Magnitude system of bands that are not in their default system, as
         {filter_name: 'Vega' | 'AB' | 'ST'}. By default PanSTARRS, SDSS, GALEX
@@ -172,8 +179,10 @@ class Star:
                  offline=False, mag_dict=None, verbose=True, ignore=None,
                  dustmap='SFD',
                  contamination_qc=True, contamination_flag=None,
-                 contamination_exclude=None, mag_system=None):
+                 contamination_exclude=None, mag_system=None,
+                 release="DR4", g_id_release=None):
         """See class docstring."""
+        self.gaia_release = _check_release(release)
         # MISC
         self.verbose = verbose
         self.offline = offline
@@ -208,6 +217,7 @@ class Star:
         self.get_logg = False  # This is set to True after self.estimate_logg
 
         self.g_id = g_id
+        self.g_id_dr3 = g_id if self.gaia_release == "DR3" else None
 
         # Lookup archival magnitudes, radius, temperature, luminosity
         # and parallax
@@ -238,10 +248,13 @@ class Star:
                 if contamination_exclude is not None:
                     contam_kw["contamination_exclude"] = contamination_exclude
                 lib = Librarian(self.ra, self.dec, gaia_id=self.g_id,
+                                release=self.gaia_release,
+                                gaia_id_release=g_id_release,
                                 ignore=ignore_arg, verbose=self.verbose,
                                 **contam_kw)
                 adapted = adapt_librarian(lib)
                 self.g_id = adapted.g_id
+                self.g_id_dr3 = adapted.g_id_dr3
                 self.tic = adapted.tic
                 self.kic = adapted.kic
                 # Store spectroscopic parameters for use in priors
@@ -424,19 +437,25 @@ class Star:
         display_star_fin(self, c)
 
     @classmethod
-    def from_gaia(cls, source_id, **kwargs):
-        """Create a Star from a Gaia DR3 ``source_id``.
+    def from_gaia(cls, source_id, release="DR4", g_id_release=None, **kwargs):
+        """Create a Star from a Gaia ``source_id``.
 
-        Resolves RA/Dec by querying Gaia DR3, then delegates to the normal
+        Resolves RA/Dec by querying Gaia (the release the id belongs to),
+        then delegates to the normal
         constructor (which runs the librarian crossmatch as usual). Any other
         keyword (``mag_dict``, ``offline``, ``ignore``, ``dustmap``, ``plx``,
         ...) is forwarded to ``__init__``. ``starname`` defaults to
-        ``'Gaia DR3 <source_id>'`` when not given.
+        ``'Gaia <release> <source_id>'`` when not given.
 
         Parameters
         ----------
         source_id : int
-            Gaia DR3 source identifier.
+            Gaia source identifier, of ``release`` (or of ``g_id_release``).
+        release : {"DR4", "DR3"}
+            Release the archival data are read from (default "DR4").
+        g_id_release : {"DR3", "DR4"}, optional
+            Release of ``source_id`` when it differs from ``release``; the id
+            is then mapped through ``gaiadr4.dr3_neighbourhood``.
 
         Raises
         ------
@@ -445,8 +464,11 @@ class Star:
         """
         # Shared ESA helper: timeout, circuit breaker and login handling.
         from .librarian._api import _esa_first_row
-        row = _esa_first_row('SELECT ra, dec FROM gaiadr3.gaia_source '
-                             f'WHERE source_id = {int(source_id)}')
+        release = _check_release(release)
+        id_rel = _check_release(g_id_release) if g_id_release else release
+        table = "gaiadr4.gaia_source" if id_rel == "DR4" else "gaiadr3.gaia_source"
+        row = _esa_first_row(f"SELECT ra, dec FROM {table} "
+                             f"WHERE source_id = {int(source_id)}")
         if row is None:
             InputError(
                 f'Failed to resolve Gaia source_id {source_id}: the ESA Gaia '
@@ -454,12 +476,14 @@ class Star:
             ).__raise__()
         if not row:
             InputError(
-                f'Gaia DR3 source_id {source_id} not found.'
+                f'Gaia {id_rel} source_id {source_id} not found.'
             ).__raise__()
         ra = float(row['ra'])
         dec = float(row['dec'])
-        starname = kwargs.pop('starname', f'Gaia DR3 {source_id}')
-        return cls(starname, ra, dec, g_id=int(source_id), **kwargs)
+        starname = kwargs.pop('starname', f'Gaia {id_rel} {source_id}')
+        return cls(starname, ra, dec, g_id=int(source_id), release=release,
+                   g_id_release=None if id_rel == release else id_rel,
+                   **kwargs)
 
     @classmethod
     def from_name(cls, name, **kwargs):
@@ -620,7 +644,8 @@ class Star:
                   'temp', 'temp_e', 'lum', 'lum_e', 'Av', 'Av_e', 'ruwe',
                   'astrometric_excess_noise_sig', 'non_single_star'):
             setattr(f, a, _f(getattr(self, a, None)))
-        f.ids = json.dumps({'g_id': self.g_id, 'tic': getattr(self, 'tic', None),
+        f.ids = json.dumps({'g_id': self.g_id, 'g_id_dr3': getattr(self, 'g_id_dr3', None),
+                            'gaia_release': self.gaia_release, 'tic': getattr(self, 'tic', None),
                             'kic': getattr(self, 'kic', None)})
         f.spectroscopic_params = json.dumps(
             getattr(self, 'spectroscopic_params', None), default=str)
@@ -700,6 +725,7 @@ class Star:
         # immediately below. The mag_dict reproduces the photosphere/IRX band
         # split deterministically (config.irx_bands membership).
         star = cls(starname, meta['ra'], meta['dec'], g_id=ids.get('g_id'),
+                   release=ids.get('gaia_release') or 'DR3',  # pre-DR4 files
                    mag_dict=mag_dict, offline=True,
                    rad=meta['rad'], rad_e=meta['rad_e'],
                    temp=meta['temp'], temp_e=meta['temp_e'],

@@ -106,7 +106,7 @@ def test_librarian_resolver_uses_the_shared_helper():
     lib = _shell()
     with patch.object(api, "_resolve_gaia_source", return_value=42) as helper:
         lib._resolve_gaia_id()
-    helper.assert_called_once_with(RA, DEC, RADIUS)
+    helper.assert_called_once_with(RA, DEC, RADIUS, release="DR3")
     assert lib._gaia_id == 42
 
 
@@ -115,10 +115,35 @@ def test_from_gaia_goes_through_the_breaker_aware_esa_helper():
     with patch.object(api, "_esa_first_row",
                       return_value={"ra": RA, "dec": DEC}) as esa, \
             patch.object(Star, "__init__", return_value=None) as init:
-        Star.from_gaia(42)
+        Star.from_gaia(42, release="DR3")
+    assert "gaiadr3.gaia_source" in esa.call_args.args[0]
     assert "source_id = 42" in esa.call_args.args[0]
     assert init.call_args.args == ("Gaia DR3 42", RA, DEC)
     assert init.call_args.kwargs["g_id"] == 42
+    assert init.call_args.kwargs["release"] == "DR3"
+
+
+def test_from_gaia_defaults_to_dr4():
+    from astroARIADNE.star import Star
+    with patch.object(api, "_esa_first_row",
+                      return_value={"ra": RA, "dec": DEC}) as esa, \
+            patch.object(Star, "__init__", return_value=None) as init:
+        Star.from_gaia(42)
+    assert "gaiadr4.gaia_source" in esa.call_args.args[0]
+    assert init.call_args.args == ("Gaia DR4 42", RA, DEC)
+    assert init.call_args.kwargs["release"] == "DR4"
+    assert init.call_args.kwargs["g_id_release"] is None
+
+
+def test_from_gaia_dr3_id_with_dr4_release():
+    from astroARIADNE.star import Star
+    with patch.object(api, "_esa_first_row",
+                      return_value={"ra": RA, "dec": DEC}) as esa, \
+            patch.object(Star, "__init__", return_value=None) as init:
+        Star.from_gaia(42, g_id_release="DR3")
+    assert "gaiadr3.gaia_source" in esa.call_args.args[0]   # the id's own release
+    assert init.call_args.kwargs["release"] == "DR4"
+    assert init.call_args.kwargs["g_id_release"] == "DR3"
 
 
 def test_from_gaia_raises_when_esa_is_down():

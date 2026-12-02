@@ -1,6 +1,8 @@
 """Librarian — automated photometry and astrometry retrieval.
 
-Queries Gaia DR3 best_neighbour tables for catalog crossmatching, with
+Gaia DR4 (default; DR3 selectable with ``release="DR3"``) supplies astrometry
+and photometry from the ESA TAP. Catalogue crossmatching uses the Gaia DR3
+best_neighbour tables (DR4 ids are mapped through ``dr3_neighbourhood``), with
 VizieR XMatch fallback when Gaia TAP is unavailable. Uses pyphot filter
 names internally (ARIADNE-compatible).
 
