@@ -105,6 +105,13 @@ def test_librarian_construction_raises_when_gaia_services_are_down():
     with patch.object(api, "Vizier", _cone(None)), \
             patch.object(api, "Gaia", _esa_timing_out()):
         with pytest.raises(GaiaQueryError):
+            Librarian(10.0, -20.0, verbose=False, release="DR3")
+
+
+def test_librarian_dr4_construction_raises_when_esa_is_down():
+    with patch.object(api, "Vizier", _cone(None)), \
+            patch.object(api, "Gaia", _esa_timing_out()):
+        with pytest.raises(GaiaQueryError, match="DR4"):
             Librarian(10.0, -20.0, verbose=False)
 
 
@@ -112,7 +119,7 @@ def test_resolve_gaia_id_uses_the_shared_helper():
     lib = _lib()
     with patch.object(api, "_resolve_gaia_source", return_value=42) as h:
         lib._resolve_gaia_id()
-    h.assert_called_once_with(COORD, RADIUS)
+    h.assert_called_once_with(COORD, RADIUS, release="DR3")
     assert lib._gaia_id == 42
     # a supplied id is never re-resolved
     lib = _lib(gaia_id=7)
