@@ -101,6 +101,10 @@ class AdaptedStar:
     # Gaia-based blend QC (issue #55); empty when the check is off or failed
     contamination: dict = field(default_factory=dict)
     xmatch_flags: dict = field(default_factory=dict)
+    # Gaia release the astrometry/photometry came from and the DR3 id (the
+    # id itself for DR3) that DR3-keyed catalogue lookups used.
+    gaia_release: str | None = None
+    g_id_dr3: int | None = None
 
 
 def _scalar(pair, missing):
@@ -174,4 +178,6 @@ def adapt_librarian(lib) -> AdaptedStar:
         spectroscopic_params=lib.spectroscopic_params,
         contamination=dict(getattr(lib, "contamination", None) or {}),
         xmatch_flags=dict(getattr(lib, "xmatch_flags", None) or {}),
+        gaia_release=getattr(lib, "gaia_release", None),
+        g_id_dr3=getattr(lib, "gaia_dr3_id", None),
     )

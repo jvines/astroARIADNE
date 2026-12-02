@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Gaia queries move from DR3 to DR4 (default).** `Librarian` and `Star` take
+  `release="DR4"` (default) or `"DR3"` (the previous behaviour, unchanged), plus
+  `gaia_id_release` / `g_id_release` for an id of the other release. DR4 comes
+  from the ESA TAP only (VizieR has no DR4 yet): the main row COALESCEs the
+  NSS tables (DR4 nulls parallax/pm/RUWE in `gaia_source` for NSS-solved
+  sources), FLAME from `gaiadr4.ap_xp`, parallax minus `tentative_parallax_bias`
+  (no Lindegren+21 on DR4; a NULL bias is warned about and nothing is
+  applied), G +0.0036 / BP +0.0060 mag to the v3.5 system, and contamination
+  cones on `gaiadr4.gaia_source`. The DR3-calibrated Riello+21 saturation correction and C*
+  excess-factor filter are not applied to DR4 (the librarian has never
+  applied them to DR3 either, so DR3 is unchanged). A failed DR4
+  query raises `GaiaQueryError`; it never falls back to DR3. The best_neighbour
+  cross-matches, Bailer-Jones distances, TIC and spectroscopic catalogues are
+  DR3-keyed; the DR3 id comes from `gaiadr4.dr3_neighbourhood` (probable match,
+  else identical id, else those lookups are skipped with a warning). The
+  release and DR3 id are recorded (`Librarian.gaia_release`,
+  `Librarian.gaia_dr3_id`, `Star.gaia_release`, `Star.g_id_dr3`).
+  `Star(g_id=...)` now means a DR4 id unless `g_id_release="DR3"` or
+  `release="DR3"` is given (`tests/test_gaia_release.py`, with a live DR4
+  smoke test).
+
 ## [1.6.0] - 2026-11-20
 
 ### Added
