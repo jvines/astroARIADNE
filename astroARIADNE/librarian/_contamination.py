@@ -1,4 +1,4 @@
-"""Blend / contamination QC from Gaia DR3 (issue #55).
+"""Blend / contamination QC from Gaia (DR4 by default; DR3 selectable; issue #55).
 
 Two independent checks, both pure functions here so they are unit-testable
 without any network access; ``_api.Librarian`` supplies the archive data.
@@ -221,6 +221,8 @@ def crossmatch_status(number_of_mates, number_of_neighbours):
 
 import logging
 
+from ._gaia_release import source_table as _source_table
+
 _log = logging.getLogger(__name__)
 
 # Gaia best-neighbour tables that carry ``number_of_mates``
@@ -317,7 +319,7 @@ class ContaminationMixin:
         dec = (self._gaia_dec if self._gaia_dec is not None
                else self._coord.dec.deg)
         return ("SELECT TOP 1000 source_id, ra, dec, phot_g_mean_mag "
-                "FROM gaiadr3.gaia_source WHERE 1=CONTAINS("
+                f"FROM {_source_table(getattr(self, '_release', 'DR3'))} WHERE 1=CONTAINS("
                 "POINT('ICRS', ra, dec), CIRCLE('ICRS', "
                 f"{float(ra):.8f}, {float(dec):.8f}, "
                 f"{CONE_RADIUS_ARCSEC / 3600.0:.8f}))")
