@@ -1,4 +1,4 @@
-"""Blend / contamination QC from Gaia DR3 (issue #55).
+"""Blend / contamination QC from Gaia (DR4 by default; DR3 selectable; issue #55).
 
 Two independent checks, both pure functions here so they are unit-testable
 without any network access; ``_api.Librarian`` supplies the archive data.
@@ -453,6 +453,8 @@ import logging
 
 _log = logging.getLogger(__name__)
 
+from ._gaia_release import source_table as _source_table
+
 # Gaia best-neighbour tables that carry ``number_of_mates``
 # (tycho2tdsc_merge_best_neighbour has only ``number_of_neighbours``).
 _NO_MATES_COLUMN = ("TYCHO2",)
@@ -550,7 +552,7 @@ class ContaminationMixin:
         dec = (self._gaia_dec if self._gaia_dec is not None
                else self._coord.dec.deg)
         return (f"SELECT TOP {int(top)} {columns} "
-                "FROM gaiadr3.gaia_source WHERE 1=CONTAINS("
+                f"FROM {_source_table(getattr(self, '_release', 'DR3'))} WHERE 1=CONTAINS("
                 "POINT('ICRS', ra, dec), CIRCLE('ICRS', "
                 f"{float(ra):.8f}, {float(dec):.8f}, "
                 f"{radius / 3600.0:.8f}))")
@@ -587,7 +589,7 @@ class ContaminationMixin:
         target, nbrs = spherex_neighbours_from_table(tbl, self._gaia_id)
         if target is None or not np.isfinite(target).any():
             _log.warning(
-                "Gaia DR3 %s has no G/RP magnitude or is absent from the "
+                "Gaia %s has no G/RP magnitude or is absent from the "
                 "%.0f\" cone: SPHEREx contamination NOT checked; all kept.",
                 self._gaia_id, SPHEREX_CONE_RADIUS_ARCSEC)
             return set()
@@ -638,7 +640,7 @@ class ContaminationMixin:
             tbl, self._gaia_id, ra0=self._gaia_ra, dec0=self._gaia_dec)
         if g_t is None:
             _log.warning(
-                "Gaia DR3 %s has no G magnitude or is absent from the %.0f\" "
+                "Gaia %s has no G magnitude or is absent from the %.0f\" "
                 "cone: flux contamination NOT checked; all bands kept.",
                 self._gaia_id, CONE_RADIUS_ARCSEC)
             return
